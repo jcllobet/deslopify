@@ -254,8 +254,12 @@ final class WindowScanner {
         }
 
         let blocks = groupBlocks(leaves)
-        var blockMarks = [[ReadOnlyMark]](repeating: [], count: blocks.count)
-        var blockPassages = [PassageFlag?](repeating: nil, count: blocks.count)
+        let blockMarks = UnsafeMutableBufferPointer<[ReadOnlyMark]>.allocate(capacity: blocks.count)
+        blockMarks.initialize(repeating: [])
+        defer { blockMarks.deinitialize(); blockMarks.deallocate() }
+        let blockPassages = UnsafeMutableBufferPointer<PassageFlag?>.allocate(capacity: blocks.count)
+        blockPassages.initialize(repeating: nil)
+        defer { blockPassages.deinitialize(); blockPassages.deallocate() }
 
         let analyzeBlock: (Int) -> Void = { index in
             if Date() > deadline { return }
@@ -346,7 +350,9 @@ final class WindowScanner {
             return nil
         }
 
-        var slots = [Leaf?](repeating: nil, count: elements.count)
+        let slots = UnsafeMutableBufferPointer<Leaf?>.allocate(capacity: elements.count)
+        slots.initialize(repeating: nil)
+        defer { slots.deinitialize(); slots.deallocate() }
         DispatchQueue.concurrentPerform(iterations: elements.count) { i in
             let el = elements[i]
             guard let vals = el.batchValues(Self.leafAttributes), vals.count == 3,
