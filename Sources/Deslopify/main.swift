@@ -6,13 +6,26 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let colorKey = "highlightColor"
     private static let modelKey = "rewriteModel"
+    private static let readOnlyKey = "scanReadingView"
 
     private let tracker = FocusTracker()
+    private let scanner = WindowScanner()
     private var overlay: Overlay?
     private var status: NSStatusItem!
     private var latest: Reading?
+    private var latestScan: WindowScan?
     private var lastLog = ""
     private let logging = CommandLine.arguments.contains("--log")
+
+    private var scanReadingView: Bool {
+        get {
+            UserDefaults.standard.object(forKey: Self.readOnlyKey) as? Bool ?? true
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.readOnlyKey)
+            scanner.enabled = tracker.enabled && newValue
+        }
+    }
 
     private var highlightColor: HighlightColor {
         get {
@@ -64,11 +77,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlay.onApplied = { [weak self] in self?.tracker.refresh() }
         self.overlay = overlay
         tracker.onReading = { [weak self] reading in
-            self?.latest = reading
+            guard let self else { return }
+            self.latest = reading
+            self.scanner.excludedFrame = reading?.isEditable == true ? reading?.frame : nil
             overlay.show(reading)
-            self?.log(reading)
+            self.log(reading)
         }
+        scanner.onScan = { [weak self] scan in
+            self?.latestScan = scan
+            overlay.showReadOnly(scan)
+            self?.logScan(scan)
+        }
+        scanner.enabled = tracker.enabled && scanReadingView
         tracker.start()
+        scanner.start()
     }
 
     private func log(_ reading: Reading?) {
@@ -83,6 +105,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func logScan(_ scan: WindowScan?) {
+        guard logging, let scan, !scan.marks.isEmpty || !scan.passages.isEmpty else { return }
+        let summary = "scan pid=\(scan.pid) marks=\(scan.marks.count) passages=\(scan.passages.count) " +
+            scan.marks.prefix(6).map(\.phrase).joined(separator: " | ")
+        if summary != lastLog {
+            lastLog = summary
+            FileHandle.standardError.write((summary + "\n").data(using: .utf8)!)
+        }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let trusted = AXIsProcessTrusted()
@@ -92,13 +124,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let toggle = menu.addItem(withTitle: "Underline slop", action: #selector(toggle), keyEquivalent: "")
         toggle.target = self
         toggle.state = tracker.enabled ? .on : .off
+        let readOnly = menu.addItem(withTitle: "Scan reading view (X, Slack, web)", action: #selector(toggleReadingView), keyEquivalent: "")
+        readOnly.target = self
+        readOnly.state = scanReadingView ? .on : .off
         menu.addItem(.separator())
 
         if let latest {
-            menu.addItem(withTitle: "\(latest.phraseCount) slop phrase\(latest.phraseCount == 1 ? "" : "s") in this field", action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: "\(latest.phraseCount) slop phrase\(latest.phraseCount == 1 ? "" : "s") in focused field", action: nil, keyEquivalent: "")
             menu.addItem(withTitle: passageText(latest.passage), action: nil, keyEquivalent: "")
         } else {
-            menu.addItem(withTitle: trusted ? "Focus a text field to check it" : "Waiting for Accessibility access", action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: trusted ? "Focus a text field to edit & rewrite" : "Waiting for Accessibility access", action: nil, keyEquivalent: "")
+        }
+        if scanReadingView, let scan = latestScan, !scan.marks.isEmpty || !scan.passages.isEmpty {
+            let parts = [
+                scan.marks.isEmpty ? nil : "\(scan.marks.count) phrase\(scan.marks.count == 1 ? "" : "s")",
+                scan.passages.isEmpty ? nil : "\(scan.passages.count) AI-style passage\(scan.passages.count == 1 ? "" : "s")",
+            ].compactMap { $0 }.joined(separator: ", ")
+            menu.addItem(withTitle: "Reading view: \(parts)", action: nil, keyEquivalent: "")
         }
         menu.addItem(.separator())
 
@@ -139,7 +181,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func toggle() { tracker.enabled.toggle() }
+    @objc private func toggle() {
+        tracker.enabled.toggle()
+        scanner.enabled = tracker.enabled && scanReadingView
+    }
+
+    @objc private func toggleReadingView() {
+        scanReadingView.toggle()
+    }
 
     @objc private func selectColor(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let color = HighlightColor(rawValue: raw) else { return }

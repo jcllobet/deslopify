@@ -6,9 +6,11 @@ final class Overlay {
     var color: HighlightColor = .orange {
         didSet {
             view.color = color.nsColor
+            readOnlyView.color = color.nsColor
             badgeView.color = color.nsColor
             card.accentColor = color
             view.needsDisplay = true
+            readOnlyView.needsDisplay = true
             badgeView.needsDisplay = true
         }
     }
@@ -21,6 +23,8 @@ final class Overlay {
         didSet { card.onApplied = onApplied }
     }
 
+    private let readOnlyWindow = FloatingPanel(interactive: false)
+    private let readOnlyView = ReadOnlyOverlayView()
     private let squiggleWindow = FloatingPanel(interactive: false)
     private let view = SquiggleView()
     private let badgeWindow = FloatingPanel(interactive: true)
@@ -34,6 +38,7 @@ final class Overlay {
     private var hideTimer: Timer?
 
     init() {
+        readOnlyWindow.contentView = readOnlyView
         squiggleWindow.contentView = view
         badgeWindow.contentView = badgeView
         badgeView.onClick = { [weak self] in self?.openFromBadge() }
@@ -49,6 +54,22 @@ final class Overlay {
                 self?.card.hide()
             }
         }
+    }
+
+    func showReadOnly(_ scan: WindowScan?) {
+        guard let scan, !scan.marks.isEmpty || !scan.passages.isEmpty else {
+            readOnlyWindow.orderOut(nil)
+            return
+        }
+        let frame = ScreenSpace.appKit(scan.windowFrame)
+        if readOnlyWindow.frame != frame { readOnlyWindow.setFrame(frame, display: false) }
+        readOnlyView.origin = frame.origin
+        readOnlyView.color = color.nsColor
+        readOnlyView.scan = scan
+        readOnlyView.needsDisplay = true
+        readOnlyWindow.orderFrontRegardless()
+        if squiggleWindow.isVisible { squiggleWindow.orderFrontRegardless() }
+        if badgeWindow.isVisible { badgeWindow.orderFrontRegardless() }
     }
 
     func show(_ reading: Reading?) {
@@ -164,12 +185,12 @@ final class SquiggleView: NSView {
         for mark in reading.marks {
             for rect in mark.rects {
                 let local = ScreenSpace.appKit(rect).offsetBy(dx: -origin.x, dy: -origin.y)
-                squiggle(from: local.minX, to: local.maxX, y: local.minY - 1).stroke()
+                SquiggleView.squiggle(from: local.minX, to: local.maxX, y: local.minY - 1).stroke()
             }
         }
     }
 
-    private func squiggle(from start: CGFloat, to end: CGFloat, y: CGFloat) -> NSBezierPath {
+    static func squiggle(from start: CGFloat, to end: CGFloat, y: CGFloat) -> NSBezierPath {
         let path = NSBezierPath()
         path.lineWidth = 1.6
         path.lineCapStyle = .round
@@ -191,6 +212,55 @@ final class SquiggleView: NSView {
             up.toggle()
         }
         return path
+    }
+}
+
+/// Click-through read-only highlight layer for browsing Slack, X, Chrome, and native apps.
+final class ReadOnlyOverlayView: NSView {
+    var scan: WindowScan?
+    var origin: CGPoint = .zero
+    var color: NSColor = HighlightColor.orange.nsColor
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let scan else { return }
+
+        for passage in scan.passages {
+            let local = ScreenSpace.appKit(passage.frame).offsetBy(dx: -origin.x, dy: -origin.y)
+            let bar = NSBezierPath(
+                roundedRect: CGRect(x: max(2, local.minX - 7), y: local.minY, width: 2.5, height: local.height),
+                xRadius: 1.25, yRadius: 1.25
+            )
+            color.withAlphaComponent(0.75).setFill()
+            bar.fill()
+            drawAIPill(at: CGPoint(x: local.maxX, y: local.maxY))
+        }
+
+        for mark in scan.marks {
+            for rect in mark.rects {
+                let local = ScreenSpace.appKit(rect).offsetBy(dx: -origin.x, dy: -origin.y)
+                let wash = NSBezierPath(roundedRect: local.insetBy(dx: -1.5, dy: -0.5), xRadius: 3, yRadius: 3)
+                color.withAlphaComponent(0.15).setFill()
+                wash.fill()
+                color.setStroke()
+                SquiggleView.squiggle(from: local.minX, to: local.maxX, y: local.minY - 1).stroke()
+            }
+        }
+    }
+
+    private func drawAIPill(at topRight: CGPoint) {
+        let label = "DeSl · AI" as NSString
+        let font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+        let rounded = font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 9.5) } ?? font
+        let attrs: [NSAttributedString.Key: Any] = [.font: rounded, .foregroundColor: NSColor.white]
+        let textSize = label.size(withAttributes: attrs)
+        let width = ceil(textSize.width) + 10
+        let height: CGFloat = 16
+        let x = min(bounds.maxX - width - 4, max(4, topRight.x - width))
+        let y = min(bounds.maxY - height - 2, max(2, topRight.y - height))
+        let pill = CGRect(x: x, y: y, width: width, height: height)
+        color.withAlphaComponent(0.92).setFill()
+        NSBezierPath(roundedRect: pill, xRadius: height / 2, yRadius: height / 2).fill()
+        label.draw(at: CGPoint(x: pill.minX + 5, y: pill.minY + (height - textSize.height) / 2), withAttributes: attrs)
     }
 }
 

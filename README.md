@@ -17,7 +17,7 @@ open dist/Deslopify.app
 
 On first launch, macOS asks for Accessibility access. Turn on **Deslopify** in System Settings › Privacy & Security › Accessibility. The app starts as soon as access is granted. The build signs with your first "Apple Development" identity so the grant survives rebuilds. Set `DESLOPIFY_SIGN_IDENTITY` to override it.
 
-The menu bar item (text icon with an x) turns underlining on and off, lets you pick the **Highlight color** (Orange default, Red, Amber, Purple, Blue) and **Rewrite model** (Claude Sonnet default, Haiku, Opus), shows the counts for the focused field, and has **Open at login**.
+The menu bar item (**DeSl**) turns underlining on and off, toggles **Scan reading view (X, Slack, web)** for read-only highlighting in any app, lets you pick the **Highlight color** (Orange default, Red, Amber, Purple, Blue) and **Rewrite model** (Claude Sonnet default, Haiku, Opus), shows the counts for the focused field and reading view, and has **Open at login**.
 
 ## CLI
 
