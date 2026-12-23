@@ -91,7 +91,7 @@ final class Overlay {
             readOnlyWindow.alphaValue = 0
             readOnlyWindow.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.12
+                ctx.duration = 0.08
                 readOnlyWindow.animator().alphaValue = 1
             }
         } else {

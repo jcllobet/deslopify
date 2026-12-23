@@ -48,6 +48,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = Highlighter.standard
+            _ = PassageScorer.standard
+        }
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = BrandLogo.menuBarImage()
         status.button?.toolTip = "Deslopify"

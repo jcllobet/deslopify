@@ -16,6 +16,20 @@ extension AXUIElement {
         return value
     }
 
+    /// Fetches multiple AX attributes in a single Mach IPC round-trip.
+    func batchValues(_ attributes: CFArray) -> [AnyObject]? {
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(self, attributes, [], &values) == .success,
+              let array = values as? [AnyObject] else { return nil }
+        return array
+    }
+
+    static func unpackRect(position: AnyObject?, size: AnyObject?) -> CGRect? {
+        guard let origin = unpack(position, CGPoint.self, .cgPoint),
+              let dims = unpack(size, CGSize.self, .cgSize) else { return nil }
+        return CGRect(origin: origin, size: dims)
+    }
+
     func string(_ attribute: String) -> String? { value(attribute) as? String }
 
     func element(_ attribute: String) -> AXUIElement? {

@@ -20,10 +20,9 @@ public struct SlopMatch: Equatable, Sendable {
 
 /// Finds slop phrases with the same rules and precedence as the Slop Sans `calt` feature.
 ///
-/// The font runs two passes over the text. The first pass marks cue phrases and gap templates such as
-/// "it's not just X, it's Y". The second pass marks dictionary phrases on unmarked text, longest phrase
-/// first, and only at word boundaries. Matching is case-insensitive, treats `’` as `'`, and works on
-/// UTF-16 code units so that ranges map directly to `NSString` and Accessibility ranges.
+/// Pass 1 marks cue phrases and contrast templates such as "it's not just X, it's Y".
+/// Pass 2 matches dictionary phrases via a precompiled prefix trie on unmarked text, longest phrase
+/// first, and only at word boundaries. Works on UTF-16 code units for direct `NSRange` / AX mapping.
 public struct Highlighter: Sendable {
     struct Pattern: Sendable {
         let prefix: [UInt16]
@@ -32,14 +31,14 @@ public struct Highlighter: Sendable {
         let category: SlopCategory
     }
 
-    struct DictWord: Sendable {
-        let units: [UInt16]
-        let category: SlopCategory
+    struct TrieNode: Sendable {
+        var children: [UInt16: Int] = [:]
+        var category: SlopCategory?
     }
 
     let guards: [[UInt16]: [[UInt16]]]
     let patterns: [UInt16: [Pattern]]
-    let dictionary: [UInt16: [DictWord]]
+    let trie: [TrieNode]
 
     public static let standard = Highlighter(lexicon: .standard)
 
@@ -78,17 +77,29 @@ public struct Highlighter: Sendable {
         }
         self.guards = guards
         self.patterns = Dictionary(grouping: ordered) { $0.prefix[0] }
-        let words = lexicon.words
-            .map { word -> DictWord in
-                let units = key(word)
-                let category: SlopCategory = lexicon.learned.contains(word) ? .learnedPair : .cliché
-                return DictWord(units: units, category: category)
+
+        var nodes: [TrieNode] = [TrieNode()]
+        nodes.reserveCapacity(lexicon.words.count * 4)
+        for word in lexicon.words {
+            let units = key(word)
+            guard units.count <= Highlighter.maxContextLength else { continue }
+            var current = 0
+            for unit in units {
+                if let next = nodes[current].children[unit] {
+                    current = next
+                } else {
+                    let next = nodes.count
+                    nodes.append(TrieNode())
+                    nodes[current].children[unit] = next
+                    current = next
+                }
             }
-            .filter { $0.units.count <= Highlighter.maxContextLength }
-            .sorted { $0.units.count != $1.units.count ? $0.units.count > $1.units.count : $0.units.lexicographicallyPrecedes($1.units) }
-        self.dictionary = Dictionary(grouping: words) { $0.units[0] }
+            nodes[current].category = lexicon.learned.contains(word) ? .learnedPair : .cliché
+        }
+        self.trie = nodes
     }
 
+    @inline(__always)
     static func canonical(_ unit: UInt16) -> UInt16? {
         switch unit {
         case 0x41...0x5A: return unit + 0x20
@@ -98,10 +109,12 @@ public struct Highlighter: Sendable {
         }
     }
 
+    @inline(__always)
     static func isLetter(_ unit: UInt16) -> Bool {
         (0x41...0x5A).contains(unit) || (0x61...0x7A).contains(unit)
     }
 
+    @inline(__always)
     static func isGap(_ key: UInt16?) -> Bool {
         guard let key else { return false }
         return (0x61...0x7A).contains(key) || key == 0x20 || key == 0x2D || key == 0x27
@@ -115,58 +128,78 @@ public struct Highlighter: Sendable {
     /// Returns the marked spans along with the dominant rule category for each span.
     public func matches(in text: String) -> [SlopMatch] {
         let units = Array(text.utf16)
+        let count = units.count
+        guard count > 0 else { return [] }
         let keys = units.map(Highlighter.canonical)
         let letter = units.map(Highlighter.isLetter)
-        var marked = [SlopCategory?](repeating: nil, count: units.count)
+        var marked = [SlopCategory?](repeating: nil, count: count)
 
-        func matches(_ sequence: [UInt16], at start: Int) -> Bool {
-            guard start + sequence.count <= keys.count else { return false }
+        func matchesSeq(_ sequence: [UInt16], at start: Int) -> Bool {
+            guard start + sequence.count <= count else { return false }
             for (offset, unit) in sequence.enumerated() where keys[start + offset] != unit || marked[start + offset] != nil {
                 return false
             }
             return true
         }
-        func letterAt(_ index: Int) -> Bool { index < letter.count && letter[index] }
+        @inline(__always)
+        func letterAt(_ index: Int) -> Bool { index < count && letter[index] }
 
         func contrastStep(_ i: Int) -> Int {
             guard let first = keys[i] else { return 1 }
             if i > 0 && letter[i - 1] && letter[i] { return 1 }
-            for cue in guards[[first]] ?? [] where matches(cue, at: i) {
-                let after = i + cue.count
-                if after + 1 < keys.count && keys[after] == 0x20 && letter[after + 1] { return 1 }
+            if let cueGuards = guards[[first]] {
+                for cue in cueGuards where matchesSeq(cue, at: i) {
+                    let after = i + cue.count
+                    if after + 1 < count && keys[after] == 0x20 && letter[after + 1] { return 1 }
+                }
             }
-            for pattern in patterns[first] ?? [] where matches(pattern.prefix, at: i) {
-                let gapStart = i + pattern.prefix.count
-                let lengths = pattern.gaps ?? 0...0
-                for length in lengths {
-                    guard gapStart + length <= keys.count else { break }
-                    if length > 0 && !Highlighter.isGap(keys[gapStart + length - 1]) { break }
-                    guard matches(pattern.suffix, at: gapStart + length) else { continue }
-                    let end = gapStart + length + pattern.suffix.count
-                    if letterAt(end) { return end - i }
-                    for index in i..<end { marked[index] = pattern.category }
-                    return end - i
+            if let pats = patterns[first] {
+                for pattern in pats where matchesSeq(pattern.prefix, at: i) {
+                    let gapStart = i + pattern.prefix.count
+                    let lengths = pattern.gaps ?? 0...0
+                    for length in lengths {
+                        guard gapStart + length <= count else { break }
+                        if length > 0 && !Highlighter.isGap(keys[gapStart + length - 1]) { break }
+                        guard matchesSeq(pattern.suffix, at: gapStart + length) else { continue }
+                        let end = gapStart + length + pattern.suffix.count
+                        if letterAt(end) { return end - i }
+                        for index in i..<end { marked[index] = pattern.category }
+                        return end - i
+                    }
                 }
             }
             return 1
         }
 
         func dictionaryStep(_ i: Int) -> Int {
-            guard marked[i] == nil, let first = keys[i], let words = dictionary[first] else { return 1 }
+            guard marked[i] == nil, let first = keys[i], var node = trie[0].children[first] else { return 1 }
             if i > 0 && letter[i - 1] { return 1 }
-            for word in words where matches(word.units, at: i) {
-                let end = i + word.units.count
-                if letterAt(end) { return word.units.count }
-                for index in i..<end { marked[index] = word.category }
-                return word.units.count
+            var longestLen = 0
+            var longestCat: SlopCategory?
+            if let cat = trie[node].category {
+                longestLen = 1
+                longestCat = cat
             }
-            return 1
+            var pos = i + 1
+            while pos < count, marked[pos] == nil, let unit = keys[pos], let next = trie[node].children[unit] {
+                node = next
+                pos += 1
+                if let cat = trie[node].category {
+                    longestLen = pos - i
+                    longestCat = cat
+                }
+            }
+            guard longestLen > 0, let cat = longestCat else { return 1 }
+            let end = i + longestLen
+            if letterAt(end) { return longestLen }
+            for index in i..<end { marked[index] = cat }
+            return longestLen
         }
 
         var i = 0
-        while i < keys.count { i += contrastStep(i) }
+        while i < count { i += contrastStep(i) }
         i = 0
-        while i < keys.count { i += dictionaryStep(i) }
+        while i < count { i += dictionaryStep(i) }
 
         var result: [SlopMatch] = []
         var start: Int?
@@ -179,8 +212,8 @@ public struct Highlighter: Sendable {
             case .learnedPair: 1
             }
         }
-        for index in 0...marked.count {
-            let cat = index < marked.count ? marked[index] : nil
+        for index in 0...count {
+            let cat = index < count ? marked[index] : nil
             if let cat {
                 if start == nil {
                     start = index

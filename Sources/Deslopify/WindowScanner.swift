@@ -25,8 +25,11 @@ struct WindowScan {
 
 /// Scans visible read-only text in the frontmost window (Chrome, Slack, native apps) on a background queue.
 ///
-/// Immediately hides highlights whenever the screen is in motion (scrolling, dragging, resizing, switching apps)
-/// and only shows fresh highlights after motion settles and a clean scan finishes.
+/// Uses Grammarly-style AX speedups:
+/// - Batched Mach IPC (`AXUIElementCopyMultipleAttributeValues`: 1 IPC/node instead of 4–5).
+/// - Cached `AXWebArea` + `AXUIElementsForSearchPredicate` fast path for Chromium/Electron apps.
+/// - Parallel leaf fetch + parallel block scoring + parallel `AXBoundsForRange` via `concurrentPerform`.
+/// - Immediately hides highlights during scroll/motion and reveals them once motion settles.
 final class WindowScanner {
     var onScan: (WindowScan?) -> Void = { _ in }
     var onMotionChanged: (Bool) -> Void = { _ in }
@@ -40,15 +43,16 @@ final class WindowScanner {
                 isInMotion = false
                 DispatchQueue.main.async { self.onScan(nil) }
             } else {
-                scheduleScan(delay: 0.08)
+                scheduleScan(delay: 0.04)
             }
         }
     }
     var excludedFrame: CGRect?
 
-    private let queue = DispatchQueue(label: "com.jcllobet.deslopify.windowscan", qos: .utility)
+    private let queue = DispatchQueue(label: "com.jcllobet.deslopify.windowscan", qos: .userInitiated)
     private let highlighter = Highlighter.standard
     private let scorer = PassageScorer.standard
+    private let cacheLock = NSLock()
     private var idleTimer: Timer?
     private var settleTimer: Timer?
     private var globalScrollMonitor: Any?
@@ -59,6 +63,8 @@ final class WindowScanner {
     private var generation: UInt64 = 0
     private var inFlight = false
     private var isInMotion = false
+    private var enabledPids = Set<pid_t>()
+    private var cachedWebArea: (pid: pid_t, frame: CGRect, element: AXUIElement)?
     private var matchCache: [String: [SlopMatch]] = [:]
     private var scoreCache: [String: PassageScorer.Result] = [:]
 
@@ -73,10 +79,25 @@ final class WindowScanner {
         kAXBusyIndicatorRole, kAXSheetRole, kAXDrawerRole, "AXMenuButton", "AXRelevanceIndicator",
     ]
     private static let scrollKeyCodes: Set<UInt16> = [115, 116, 119, 121, 125, 126]
+    private static let nodeAttributes = [
+        kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXValueAttribute, kAXChildrenAttribute,
+    ] as CFArray
+    private static let leafAttributes = [
+        kAXValueAttribute, kAXPositionAttribute, kAXSizeAttribute,
+    ] as CFArray
+    private static let roleChildrenAttributes = [
+        kAXRoleAttribute, kAXChildrenAttribute,
+    ] as CFArray
+    private static let staticTextPredicate: CFDictionary = [
+        "AXSearchKey": "AXStaticTextSearchKey",
+        "AXImmediateDescendantsOnly": false,
+        "AXResultsLimit": 500,
+    ] as CFDictionary
+
     private static let maxNodes = 4000
-    private static let maxDuration: TimeInterval = 0.40
+    private static let maxDuration: TimeInterval = 0.35
     private static let maxMarks = 80
-    private static let maxCacheEntries = 400
+    private static let maxCacheEntries = 500
 
     func start() {
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -94,7 +115,7 @@ final class WindowScanner {
         }
         keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self, self.excludedFrame == nil, Self.scrollKeyCodes.contains(event.keyCode) else { return }
-            self.notifyMotion(settleDelay: 0.28)
+            self.notifyMotion(settleDelay: 0.16)
         }
         if let app = NSWorkspace.shared.frontmostApplication { activate(app) }
         idleTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
@@ -104,7 +125,7 @@ final class WindowScanner {
     }
 
     /// Immediately clears stale highlights and waits `settleDelay` after the last motion event before re-scanning.
-    func notifyMotion(settleDelay: TimeInterval = 0.28) {
+    func notifyMotion(settleDelay: TimeInterval = 0.18) {
         let wasMoving = isInMotion
         isInMotion = true
         generation &+= 1
@@ -118,11 +139,11 @@ final class WindowScanner {
         let momentum = event.momentumPhase
         let phase = event.phase
         if momentum == .ended || momentum == .cancelled {
-            notifyMotion(settleDelay: 0.10)
+            notifyMotion(settleDelay: 0.02)
         } else if phase == .ended || phase == .cancelled {
-            notifyMotion(settleDelay: 0.22)
+            notifyMotion(settleDelay: 0.10)
         } else {
-            notifyMotion(settleDelay: 0.30)
+            notifyMotion(settleDelay: 0.18)
         }
     }
 
@@ -132,9 +153,9 @@ final class WindowScanner {
         if pid != activePid {
             activePid = pid
             activeBundle = app.bundleIdentifier
-            notifyMotion(settleDelay: 0.12)
+            notifyMotion(settleDelay: 0.03)
         } else {
-            scheduleScan(delay: 0.10)
+            scheduleScan(delay: 0.04)
         }
     }
 
@@ -179,6 +200,7 @@ final class WindowScanner {
         let element: AXUIElement
         let start: Int
         let length: Int
+        let frame: CGRect
     }
 
     private struct ProseBlock {
@@ -189,10 +211,12 @@ final class WindowScanner {
 
     private func performScan(pid: pid_t, bundleId: String?, excludedFrame: CGRect?) -> WindowScan? {
         let axApp = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(axApp, 0.2)
-        axApp.set("AXManualAccessibility", kCFBooleanTrue)
-        if let bundleId, Self.chromiumBundles.contains(bundleId) {
-            axApp.set("AXEnhancedUserInterface", kCFBooleanTrue)
+        AXUIElementSetMessagingTimeout(axApp, 0.18)
+        if enabledPids.insert(pid).inserted {
+            axApp.set("AXManualAccessibility", kCFBooleanTrue)
+            if let bundleId, Self.chromiumBundles.contains(bundleId) {
+                axApp.set("AXEnhancedUserInterface", kCFBooleanTrue)
+            }
         }
 
         guard let window = axApp.element(kAXFocusedWindowAttribute)
@@ -209,22 +233,190 @@ final class WindowScanner {
             height: max(0, windowFrame.height - 32)
         )
         let deadline = Date().addingTimeInterval(Self.maxDuration)
+
+        var leaves = fetchWebLeaves(
+            pid: pid,
+            window: window,
+            windowFrame: windowFrame,
+            contentFrame: contentFrame,
+            excludedFrame: excludedFrame
+        )
+        if leaves == nil {
+            leaves = walkBatched(
+                window: window,
+                contentFrame: contentFrame,
+                excludedFrame: excludedFrame,
+                deadline: deadline
+            )
+        }
+        guard let leaves, !leaves.isEmpty else {
+            return WindowScan(pid: pid, windowFrame: windowFrame, marks: [], passages: [])
+        }
+
+        let blocks = groupBlocks(leaves)
+        var blockMarks = [[ReadOnlyMark]](repeating: [], count: blocks.count)
+        var blockPassages = [PassageFlag?](repeating: nil, count: blocks.count)
+
+        let analyzeBlock: (Int) -> Void = { index in
+            if Date() > deadline { return }
+            let block = blocks[index]
+            let matches = self.cachedMatches(for: block.text)
+            let passageResult = self.cachedPassageScore(for: block.text)
+            let passageScore: Int?
+            if case .scored(let s, true) = passageResult { passageScore = s } else { passageScore = nil }
+            let ns = block.text as NSString
+            var firstPhrase: String?
+            var localMarks: [ReadOnlyMark] = []
+
+            for match in matches {
+                if Date() > deadline { break }
+                let rects = self.measureRects(range: match.range, text: ns, segments: block.segments, clip: contentFrame)
+                if !rects.isEmpty {
+                    let phrase = ns.substring(with: match.range)
+                    if firstPhrase == nil { firstPhrase = phrase }
+                    let certainty = self.phraseCertainty(
+                        category: match.category,
+                        blockClichéCount: matches.count,
+                        passageFlagged: passageScore != nil
+                    )
+                    localMarks.append(ReadOnlyMark(phrase: phrase, category: match.category, certainty: certainty, rects: rects))
+                }
+            }
+            blockMarks[index] = localMarks
+
+            if let score = passageScore, block.frame.width >= 180, block.frame.height >= 36 {
+                let clipped = block.frame.intersection(contentFrame)
+                if !clipped.isNull, clipped.height >= 30 {
+                    let excerpt = self.openingExcerpt(of: block.text, maxWords: 7)
+                    let query = firstPhrase ?? excerpt
+                    let display = firstPhrase ?? "\(excerpt)…"
+                    blockPassages[index] = PassageFlag(
+                        frame: clipped,
+                        certainty: self.passageCertainty(score: score),
+                        displayText: display,
+                        searchQuery: query
+                    )
+                }
+            }
+        }
+
+        if blocks.count > 1 {
+            DispatchQueue.concurrentPerform(iterations: blocks.count, execute: analyzeBlock)
+        } else if blocks.count == 1 {
+            analyzeBlock(0)
+        }
+
+        var marks: [ReadOnlyMark] = []
+        var seenRectKeys = Set<String>()
+        for group in blockMarks {
+            for mark in group {
+                if marks.count >= Self.maxMarks { break }
+                let unique = mark.rects.filter { rect in
+                    let key = "\(Int(rect.minX / 2)),\(Int(rect.minY / 2)),\(Int(rect.width / 4))"
+                    return seenRectKeys.insert(key).inserted
+                }
+                if !unique.isEmpty {
+                    marks.append(ReadOnlyMark(phrase: mark.phrase, category: mark.category, certainty: mark.certainty, rects: unique))
+                }
+            }
+        }
+        let passages = blockPassages.compactMap { $0 }
+        return WindowScan(pid: pid, windowFrame: windowFrame, marks: marks, passages: passages)
+    }
+
+    /// Chromium / Electron fast path: fetches all static-text nodes in 1 SearchPredicate IPC,
+    /// then pulls their text & geometry in parallel across worker threads.
+    private func fetchWebLeaves(
+        pid: pid_t,
+        window: AXUIElement,
+        windowFrame: CGRect,
+        contentFrame: CGRect,
+        excludedFrame: CGRect?
+    ) -> [Leaf]? {
+        guard let webArea = resolveWebArea(pid: pid, window: window, windowFrame: windowFrame) else { return nil }
+        var result: CFTypeRef?
+        let status = AXUIElementCopyParameterizedAttributeValue(
+            webArea,
+            "AXUIElementsForSearchPredicate" as CFString,
+            Self.staticTextPredicate,
+            &result
+        )
+        guard status == .success, let elements = result as? [AXUIElement], !elements.isEmpty else {
+            cachedWebArea = nil
+            return nil
+        }
+
+        var slots = [Leaf?](repeating: nil, count: elements.count)
+        DispatchQueue.concurrentPerform(iterations: elements.count) { i in
+            let el = elements[i]
+            guard let vals = el.batchValues(Self.leafAttributes), vals.count == 3,
+                  let text = vals[0] as? String,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let frame = AXUIElement.unpackRect(position: vals[1], size: vals[2]),
+                  frame.width >= 2, frame.height >= 6,
+                  frame.intersects(contentFrame) else { return }
+            if let excludedFrame,
+               excludedFrame.insetBy(dx: -4, dy: -4).contains(CGPoint(x: frame.midX, y: frame.midY)) {
+                return
+            }
+            slots[i] = Leaf(element: el, text: text, frame: frame)
+        }
+        return slots.compactMap { $0 }
+    }
+
+    private func resolveWebArea(pid: pid_t, window: AXUIElement, windowFrame: CGRect) -> AXUIElement? {
+        if let cached = cachedWebArea, cached.pid == pid, cached.frame == windowFrame,
+           cached.element.string(kAXRoleAttribute) == "AXWebArea" {
+            return cached.element
+        }
+        var found: AXUIElement?
+        var visited = 0
+        func search(_ el: AXUIElement, depth: Int) {
+            if found != nil || depth > 14 || visited > 120 { return }
+            visited += 1
+            guard let vals = el.batchValues(Self.roleChildrenAttributes), vals.count == 2,
+                  let role = vals[0] as? String else { return }
+            if Self.skippedRoles.contains(role) { return }
+            if role == "AXWebArea" {
+                found = el
+                return
+            }
+            if let kids = vals[1] as? [AXUIElement] {
+                for child in kids { search(child, depth: depth + 1) }
+            }
+        }
+        search(window, depth: 0)
+        if let found {
+            cachedWebArea = (pid, windowFrame, found)
+        }
+        return found
+    }
+
+    /// Fallback for native macOS apps (Notes, Mail, TextEdit): 1 batched IPC per node instead of 5.
+    private func walkBatched(
+        window: AXUIElement,
+        contentFrame: CGRect,
+        excludedFrame: CGRect?,
+        deadline: Date
+    ) -> [Leaf] {
         var visited = 0
         var leaves: [Leaf] = []
 
         func walk(_ element: AXUIElement) {
             visited += 1
             if visited > Self.maxNodes || Date() > deadline { return }
-            guard let role = element.string(kAXRoleAttribute) else { return }
+            guard let vals = element.batchValues(Self.nodeAttributes), vals.count == 5,
+                  let role = vals[0] as? String else { return }
             if Self.skippedRoles.contains(role) { return }
 
+            let frame = AXUIElement.unpackRect(position: vals[1], size: vals[2])
             if role == kAXStaticTextRole {
-                guard let value = element.string(kAXValueAttribute),
+                guard let value = vals[3] as? String,
                       !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      let frame = element.frame,
-                      frame.width >= 2, frame.height >= 6,
+                      let frame, frame.width >= 2, frame.height >= 6,
                       frame.intersects(contentFrame) else { return }
-                if let excludedFrame, excludedFrame.insetBy(dx: -4, dy: -4).contains(CGPoint(x: frame.midX, y: frame.midY)) {
+                if let excludedFrame,
+                   excludedFrame.insetBy(dx: -4, dy: -4).contains(CGPoint(x: frame.midX, y: frame.midY)) {
                     return
                 }
                 leaves.append(Leaf(element: element, text: value, frame: frame))
@@ -235,72 +427,20 @@ final class WindowScanner {
                 return
             }
 
-            if let frame = element.frame, frame.width > 0, frame.height > 0, !frame.intersects(contentFrame) {
+            if let frame, frame.width > 0, frame.height > 0, !frame.intersects(contentFrame) {
                 return
             }
 
-            for child in element.value(kAXChildrenAttribute) as? [AXUIElement] ?? [] {
-                walk(child)
-                if visited > Self.maxNodes || Date() > deadline { return }
+            if let kids = vals[4] as? [AXUIElement] {
+                for child in kids {
+                    walk(child)
+                    if visited > Self.maxNodes || Date() > deadline { return }
+                }
             }
         }
 
         walk(window)
-        guard !leaves.isEmpty else {
-            return WindowScan(pid: pid, windowFrame: windowFrame, marks: [], passages: [])
-        }
-
-        let blocks = groupBlocks(leaves)
-        var marks: [ReadOnlyMark] = []
-        var passages: [PassageFlag] = []
-        var seenRectKeys = Set<String>()
-
-        for block in blocks {
-            if Date() > deadline { break }
-            let matches = cachedMatches(for: block.text)
-            let passageResult = cachedPassageScore(for: block.text)
-            let passageScore: Int?
-            if case .scored(let s, true) = passageResult { passageScore = s } else { passageScore = nil }
-            let ns = block.text as NSString
-            var firstPhrase: String?
-
-            if !matches.isEmpty {
-                for match in matches {
-                    if marks.count >= Self.maxMarks || Date() > deadline { break }
-                    let rects = measureRects(range: match.range, text: ns, segments: block.segments, clip: contentFrame)
-                    let unique = rects.filter { rect in
-                        let key = "\(Int(rect.minX / 2)),\(Int(rect.minY / 2)),\(Int(rect.width / 4))"
-                        return seenRectKeys.insert(key).inserted
-                    }
-                    if !unique.isEmpty {
-                        let phrase = ns.substring(with: match.range)
-                        if firstPhrase == nil { firstPhrase = phrase }
-                        let certainty = phraseCertainty(
-                            category: match.category,
-                            blockClichéCount: matches.count,
-                            passageFlagged: passageScore != nil
-                        )
-                        marks.append(ReadOnlyMark(phrase: phrase, category: match.category, certainty: certainty, rects: unique))
-                    }
-                }
-            }
-            if let score = passageScore, block.frame.width >= 180, block.frame.height >= 36 {
-                let clipped = block.frame.intersection(contentFrame)
-                if !clipped.isNull, clipped.height >= 30 {
-                    let excerpt = openingExcerpt(of: block.text, maxWords: 7)
-                    let query = firstPhrase ?? excerpt
-                    let display = firstPhrase ?? "\(excerpt)…"
-                    passages.append(PassageFlag(
-                        frame: clipped,
-                        certainty: passageCertainty(score: score),
-                        displayText: display,
-                        searchQuery: query
-                    ))
-                }
-            }
-        }
-
-        return WindowScan(pid: pid, windowFrame: windowFrame, marks: marks, passages: passages)
+        return leaves
     }
 
     /// Groups consecutive static-text leaves that visually belong to the same paragraph or post.
@@ -331,7 +471,7 @@ final class WindowScanner {
             if current == nil {
                 var block = ProseBlock()
                 block.text = leaf.text
-                block.segments = [Segment(element: leaf.element, start: 0, length: (leaf.text as NSString).length)]
+                block.segments = [Segment(element: leaf.element, start: 0, length: (leaf.text as NSString).length, frame: leaf.frame)]
                 block.frame = leaf.frame
                 current = block
             } else {
@@ -340,7 +480,7 @@ final class WindowScanner {
                 if needsSpace { block.text += " " }
                 let start = (block.text as NSString).length
                 block.text += leaf.text
-                block.segments.append(Segment(element: leaf.element, start: start, length: (leaf.text as NSString).length))
+                block.segments.append(Segment(element: leaf.element, start: start, length: (leaf.text as NSString).length, frame: leaf.frame))
                 block.frame = block.frame.union(leaf.frame)
                 current = block
             }
@@ -365,11 +505,22 @@ final class WindowScanner {
             let overlap = NSIntersectionRange(range, segRange)
             guard overlap.length > 0 else { continue }
             let local = NSRange(location: overlap.location - segment.start, length: overlap.length)
-            if let whole = segment.element.bounds(for: local),
-               let first = segment.element.bounds(for: NSRange(location: local.location, length: 1)),
-               whole.height <= first.height * 1.5 {
-                appendClipped(whole, clip: clip, to: &rects)
+            let singleLineLeaf = segment.frame.height <= 26
+
+            if singleLineLeaf && local.location == 0 && local.length == segment.length {
+                appendClipped(segment.frame, clip: clip, to: &rects)
                 continue
+            }
+            if let whole = segment.element.bounds(for: local) {
+                if singleLineLeaf || whole.height <= 26 {
+                    appendClipped(whole, clip: clip, to: &rects)
+                    continue
+                }
+                if let first = segment.element.bounds(for: NSRange(location: local.location, length: 1)),
+                   whole.height <= first.height * 1.5 {
+                    appendClipped(whole, clip: clip, to: &rects)
+                    continue
+                }
             }
             let localText = text.substring(with: segRange) as NSString
             var lines: [CGRect] = []
@@ -430,18 +581,32 @@ final class WindowScanner {
     }
 
     private func cachedMatches(for text: String) -> [SlopMatch] {
-        if let hit = matchCache[text] { return hit }
-        if matchCache.count >= Self.maxCacheEntries { matchCache.removeAll(keepingCapacity: true) }
+        cacheLock.lock()
+        if let hit = matchCache[text] {
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
         let matches = highlighter.matches(in: text)
+        cacheLock.lock()
+        if matchCache.count >= Self.maxCacheEntries { matchCache.removeAll(keepingCapacity: true) }
         matchCache[text] = matches
+        cacheLock.unlock()
         return matches
     }
 
     private func cachedPassageScore(for text: String) -> PassageScorer.Result {
-        if let hit = scoreCache[text] { return hit }
-        if scoreCache.count >= Self.maxCacheEntries { scoreCache.removeAll(keepingCapacity: true) }
+        cacheLock.lock()
+        if let hit = scoreCache[text] {
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
         let result = scorer.score(text)
+        cacheLock.lock()
+        if scoreCache.count >= Self.maxCacheEntries { scoreCache.removeAll(keepingCapacity: true) }
         scoreCache[text] = result
+        cacheLock.unlock()
         return result
     }
 }
