@@ -1,7 +1,7 @@
 import AppKit
 import DeslopCore
 
-/// Click-through squiggle layer, clickable Grammarly-style badge, and floating rewrite card.
+/// Click-through squiggle layer, Grammarly-style `DeSl` corner widget, and floating rewrite card.
 final class Overlay {
     var color: HighlightColor = .orange {
         didSet {
@@ -82,21 +82,21 @@ final class Overlay {
     private func updateBadge(reading: Reading, overlayFrame: CGRect) {
         let strong = isStrong(reading.passage)
         let count = reading.phraseCount
-        let label = !strong ? "\(count)" : count > 0 ? "\(count) · AI-style" : "AI-style"
+        let label = !strong ? "\(count)" : count > 0 ? "\(count) · AI" : "AI"
         badgeView.label = label
-        badgeView.strong = strong
         badgeView.color = color.nsColor
         badgeView.clickable = reading.isEditable
         let size = badgeView.preferredSize
         let badgeFrame = CGRect(
-            x: overlayFrame.maxX - size.width - 6,
-            y: overlayFrame.minY + 4,
+            x: overlayFrame.maxX - size.width - 8,
+            y: overlayFrame.minY + 8,
             width: size.width,
             height: size.height
         )
         badgeWindow.ignoresMouseEvents = !reading.isEditable
         if badgeWindow.frame != badgeFrame { badgeWindow.setFrame(badgeFrame, display: false) }
         badgeView.needsDisplay = true
+        badgeWindow.invalidateShadow()
         badgeWindow.orderFrontRegardless()
     }
 
@@ -171,41 +171,73 @@ final class SquiggleView: NSView {
 
     private func squiggle(from start: CGFloat, to end: CGFloat, y: CGFloat) -> NSBezierPath {
         let path = NSBezierPath()
-        path.lineWidth = 1.5
-        let step: CGFloat = 3
+        path.lineWidth = 1.6
+        path.lineCapStyle = .round
+        let halfPeriod: CGFloat = 3.5
+        let amplitude: CGFloat = 1.6
         var x = start
         var up = true
         path.move(to: CGPoint(x: x, y: y))
-        while x < end {
-            x = min(x + step, end)
-            path.line(to: CGPoint(x: x, y: up ? y + 1.5 : y - 1.5))
+        while x < end - 0.5 {
+            let next = min(x + halfPeriod, end)
+            let mid = (x + next) / 2
+            let dy = up ? amplitude : -amplitude
+            path.curve(
+                to: CGPoint(x: next, y: y),
+                controlPoint1: CGPoint(x: mid, y: y + dy),
+                controlPoint2: CGPoint(x: mid, y: y + dy)
+            )
+            x = next
             up.toggle()
         }
         return path
     }
 }
 
+/// Floating Grammarly-style capsule with the orange `DeSl` mark and issue counter.
 final class BadgeView: NSView {
     var label = ""
-    var strong = false
     var clickable = false
     var color: NSColor = HighlightColor.orange.nsColor
     var onClick: () -> Void = {}
 
+    private var hovered = false { didSet { needsDisplay = true } }
+
     private var attributes: [NSAttributedString.Key: Any] {
-        [.font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.white]
+        [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold),
+            .foregroundColor: Palette.primaryText,
+        ]
     }
 
     var preferredSize: CGSize {
         let textSize = (label as NSString).size(withAttributes: attributes)
-        return CGSize(width: ceil(textSize.width) + 12, height: ceil(textSize.height) + 6)
+        return CGSize(width: 28 + ceil(textSize.width) + 10, height: 28)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self
+        ))
+    }
+
     override func resetCursorRects() {
         super.resetCursorRects()
         if clickable { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if clickable { hovered = true }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -213,10 +245,23 @@ final class BadgeView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        color.withAlphaComponent(strong ? 0.96 : 0.86).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+        let pillRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let pill = NSBezierPath(roundedRect: pillRect, xRadius: pillRect.height / 2, yRadius: pillRect.height / 2)
+        Palette.cardBackground.setFill()
+        pill.fill()
+        if hovered {
+            Palette.ghostHover.setFill()
+            pill.fill()
+        }
+        (hovered ? color.withAlphaComponent(0.55) : Palette.cardBorder).setStroke()
+        pill.lineWidth = 1
+        pill.stroke()
+
+        let emblemRect = CGRect(x: 4, y: 4, width: 20, height: 20)
+        BrandLogo.drawEmblem(in: emblemRect, color: color, squircle: false)
+
         let textSize = (label as NSString).size(withAttributes: attributes)
-        let origin = CGPoint(x: (bounds.width - textSize.width) / 2, y: (bounds.height - textSize.height) / 2)
-        (label as NSString).draw(at: origin, withAttributes: attributes)
+        let textOrigin = CGPoint(x: 28 + (bounds.width - 34 - textSize.width) / 2, y: (bounds.height - textSize.height) / 2)
+        (label as NSString).draw(at: textOrigin, withAttributes: attributes)
     }
 }

@@ -36,7 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.image = NSImage(systemSymbolName: "text.badge.xmark", accessibilityDescription: "Deslopify")
+        status.button?.image = BrandLogo.menuBarImage()
+        status.button?.toolTip = "Deslopify (DeSl)"
         let menu = NSMenu()
         menu.delegate = self
         status.menu = menu
@@ -171,6 +172,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .credits: NSAttributedString(string: "Phrase rules from Slop Sans by Context.dev.\nPassage scorer distilled from DualDet-v3-9B. Powered by EcoGPT — https://ecogpt.com\nRewrite guidance from Humanizer by Siqi Chen (MIT) via your local Claude Code CLI.\nA flag is a style cue, never proof of authorship."),
         ])
     }
+}
+
+if let iconIndex = CommandLine.arguments.firstIndex(of: "--write-iconset"),
+   iconIndex + 1 < CommandLine.arguments.count {
+    let dir = URL(fileURLWithPath: CommandLine.arguments[iconIndex + 1])
+    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    for (name, px) in [
+        ("icon_16x16.png", 16), ("icon_16x16@2x.png", 32),
+        ("icon_32x32.png", 32), ("icon_32x32@2x.png", 64),
+        ("icon_128x128.png", 128), ("icon_128x128@2x.png", 256),
+        ("icon_256x256.png", 256), ("icon_256x256@2x.png", 512),
+        ("icon_512x512.png", 512), ("icon_512x512@2x.png", 1024),
+    ] {
+        try! BrandLogo.writeIconPNG(size: px, to: dir.appendingPathComponent(name))
+    }
+    exit(0)
 }
 
 let app = NSApplication.shared

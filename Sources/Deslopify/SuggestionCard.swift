@@ -1,26 +1,6 @@
 import AppKit
 import DeslopCore
 
-enum HighlightColor: String, CaseIterable {
-    case orange
-    case red
-    case amber
-    case purple
-    case blue
-
-    var label: String { rawValue.capitalized }
-
-    var nsColor: NSColor {
-        switch self {
-        case .orange: NSColor(srgbRed: 0.96, green: 0.48, blue: 0.08, alpha: 1)
-        case .red: NSColor(srgbRed: 0.98, green: 0.17, blue: 0.25, alpha: 1)
-        case .amber: NSColor(srgbRed: 0.90, green: 0.65, blue: 0.06, alpha: 1)
-        case .purple: NSColor(srgbRed: 0.60, green: 0.34, blue: 0.92, alpha: 1)
-        case .blue: NSColor(srgbRed: 0.18, green: 0.52, blue: 0.96, alpha: 1)
-        }
-    }
-}
-
 final class FloatingPanel: NSPanel {
     init(interactive: Bool) {
         super.init(
@@ -42,8 +22,106 @@ final class FloatingPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// Grammarly-style non-activating popover that shows a flagged phrase and proposes Humanizer rewrites
-/// via the user's Claude Code CLI when the focused element is editable.
+final class CardSurfaceView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
+        Palette.cardBackground.setFill()
+        path.fill()
+        Palette.cardBorder.setStroke()
+        path.lineWidth = 1
+        path.stroke()
+    }
+}
+
+final class PhraseChipView: NSView {
+    private let accent: NSColor
+
+    init(phrase: String, accent: NSColor) {
+        self.accent = accent
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let label = NSTextField(wrappingLabelWithString: phrase)
+        label.font = .systemFont(ofSize: 13.5, weight: .medium)
+        label.textColor = Palette.primaryText
+        label.isSelectable = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds
+        let bg = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+        accent.withAlphaComponent(0.11).setFill()
+        bg.fill()
+
+        let bar = NSBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 3, height: rect.height), xRadius: 1.5, yRadius: 1.5)
+        accent.setFill()
+        bar.fill()
+    }
+}
+
+final class StatusTagView: NSView {
+    private let text: String
+    private let tint: NSColor
+
+    init(text: String, tint: NSColor) {
+        self.text = text
+        self.tint = tint
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let size = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10.5, weight: .semibold)])
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: ceil(size.width) + 14),
+            heightAnchor.constraint(equalToConstant: 20),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5)
+        tint.withAlphaComponent(0.14).setFill()
+        path.fill()
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+            .foregroundColor: tint,
+        ]
+        let size = (text as NSString).size(withAttributes: attrs)
+        (text as NSString).draw(at: CGPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2), withAttributes: attrs)
+    }
+}
+
+final class SuggestionBoxView: NSView {
+    private let barColor: NSColor
+
+    init(barColor: NSColor) {
+        self.barColor = barColor
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8)
+        Palette.surfaceMuted.setFill()
+        path.fill()
+        let bar = NSBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 3, height: bounds.height), xRadius: 1.5, yRadius: 1.5)
+        barColor.setFill()
+        bar.fill()
+    }
+}
+
+/// Grammarly-style minimalistic non-activating popover showing flagged phrases and Humanizer rewrites.
 final class SuggestionCard: NSObject {
     private enum State {
         case hidden
@@ -67,7 +145,7 @@ final class SuggestionCard: NSObject {
     var onApplied: () -> Void = {}
 
     private let panel = FloatingPanel(interactive: true)
-    private let effect = NSVisualEffectView()
+    private let surface = CardSurfaceView()
     private var state: State = .hidden
 
     var isVisible: Bool {
@@ -86,14 +164,7 @@ final class SuggestionCard: NSObject {
 
     override init() {
         super.init()
-        effect.material = .popover
-        effect.blendingMode = .withinWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 10
-        effect.layer?.borderWidth = 1
-        effect.layer?.borderColor = NSColor.separatorColor.cgColor
-        panel.contentView = effect
+        panel.contentView = surface
     }
 
     func showPreview(reading: Reading, mark: Mark?, anchor: CGRect) {
@@ -135,12 +206,7 @@ final class SuggestionCard: NSObject {
         switch state {
         case .preview(let r, let m, let a):
             reading = r; mark = m; anchor = a
-        case .ready(let t, _, _, _, let a):
-            reading = t.reading; mark = nil; anchor = a
-            runRewrite(target: t, anchor: a)
-            return
-        case .failed(let t, _, let a):
-            reading = t.reading; mark = nil; anchor = a
+        case .ready(let t, _, _, _, let a), .failed(let t, _, let a):
             runRewrite(target: t, anchor: a)
             return
         default:
@@ -200,10 +266,7 @@ final class SuggestionCard: NSObject {
         render()
     }
 
-    @objc private func rewriteSentence() { startRewrite(scope: .sentence) }
-    @objc private func rewriteParagraph() { startRewrite(scope: .paragraph) }
-
-    @objc private func retryRewrite() {
+    private func retryRewrite() {
         switch state {
         case .ready(let t, _, _, _, let a), .failed(let t, _, let a):
             runRewrite(target: t, anchor: a)
@@ -212,7 +275,7 @@ final class SuggestionCard: NSObject {
         }
     }
 
-    @objc private func applyReplacement() {
+    private func applyReplacement() {
         guard case .ready(let target, let suggestion, let remaining, _, let anchor) = state else { return }
         switch target.reading.element.replace(range: target.range, expectedOriginal: target.original, with: suggestion) {
         case .replaced:
@@ -229,7 +292,7 @@ final class SuggestionCard: NSObject {
         }
     }
 
-    @objc private func copySuggestion() {
+    private func copySuggestion() {
         guard case .ready(let target, let suggestion, let remaining, _, let anchor) = state else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(suggestion, forType: .string)
@@ -237,10 +300,8 @@ final class SuggestionCard: NSObject {
         render()
     }
 
-    @objc private func dismissCard() { hide() }
-
     private func render() {
-        effect.subviews.forEach { $0.removeFromSuperview() }
+        surface.subviews.forEach { $0.removeFromSuperview() }
         let anchor: CGRect
         let width: CGFloat
         let content: NSView
@@ -251,34 +312,36 @@ final class SuggestionCard: NSObject {
             return
         case .preview(let reading, let mark, let a):
             anchor = a
-            width = reading.isEditable ? 336 : 270
+            width = reading.isEditable ? 332 : 272
             content = buildPreviewView(reading: reading, mark: mark)
         case .loading(let target, let a, _):
             anchor = a
-            width = 360
+            width = 356
             content = buildLoadingView(target: target)
         case .ready(let target, let suggestion, let remaining, let status, let a):
             anchor = a
-            width = 410
+            width = 404
             content = buildReadyView(target: target, suggestion: suggestion, remaining: remaining, status: status)
         case .failed(_, let message, let a):
             anchor = a
-            width = 360
+            width = 356
             content = buildErrorView(message: message)
         }
 
         content.translatesAutoresizingMaskIntoConstraints = false
-        effect.addSubview(content)
+        surface.addSubview(content)
         NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: effect.topAnchor, constant: 12),
-            content.bottomAnchor.constraint(equalTo: effect.bottomAnchor, constant: -12),
-            content.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 14),
-            content.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -14),
-            content.widthAnchor.constraint(equalToConstant: width - 28),
+            content.topAnchor.constraint(equalTo: surface.topAnchor, constant: 14),
+            content.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -14),
+            content.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 16),
+            content.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -16),
+            content.widthAnchor.constraint(equalToConstant: width - 32),
         ])
-        effect.layoutSubtreeIfNeeded()
-        let height = max(56, effect.fittingSize.height)
+        surface.layoutSubtreeIfNeeded()
+        surface.needsDisplay = true
+        let height = max(60, surface.fittingSize.height)
         positionPanel(size: CGSize(width: width, height: height), anchor: anchor)
+        panel.invalidateShadow()
         panel.orderFrontRegardless()
     }
 
@@ -296,18 +359,20 @@ final class SuggestionCard: NSObject {
     }
 
     private func buildPreviewView(reading: Reading, mark: Mark?) -> NSView {
-        let stack = verticalStack(spacing: 8)
-        let title = mark != nil ? "Slop phrase" : "AI-style signal"
-        stack.addArrangedSubview(headerRow(title: title, badge: nil, badgeColor: nil, closable: reading.isEditable))
+        let stack = verticalStack(spacing: 12)
+        let title = mark != nil ? "Clarity · AI cliché" : "Tone · AI-style"
+        let header = headerRow(title: title, badge: nil, badgeColor: nil, closable: reading.isEditable)
+        stack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        let bodyText: String
         if let mark {
-            bodyText = "“\(mark.phrase)”"
+            let chip = PhraseChipView(phrase: mark.phrase, accent: accentColor.nsColor)
+            stack.addArrangedSubview(chip)
+            chip.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         } else {
-            bodyText = "\(reading.phraseCount) slop phrase\(reading.phraseCount == 1 ? "" : "s") in this field."
+            let msg = "\(reading.phraseCount) slop phrase\(reading.phraseCount == 1 ? "" : "s") detected in this field."
+            stack.addArrangedSubview(wrappingLabel(msg, size: 13, weight: .regular, color: Palette.primaryText))
         }
-        let body = wrappingLabel(bodyText, size: 13, weight: .medium, color: .labelColor)
-        stack.addArrangedSubview(body)
 
         if reading.isEditable {
             let ns = reading.text as NSString
@@ -316,100 +381,112 @@ final class SuggestionCard: NSObject {
             let paragraphRange = TextScope.paragraphRange(in: reading.text, around: seed)
             let buttons = horizontalStack(spacing: 8)
             if mark != nil && sentenceRange != paragraphRange {
-                buttons.addArrangedSubview(actionButton("De-slopify sentence", action: #selector(rewriteSentence), primary: true))
-                buttons.addArrangedSubview(actionButton("Paragraph", action: #selector(rewriteParagraph), primary: false))
+                buttons.addArrangedSubview(PillButton(title: "De-slopify sentence", style: .primary(accentColor)) { [weak self] in
+                    self?.startRewrite(scope: .sentence)
+                })
+                buttons.addArrangedSubview(PillButton(title: "Entire paragraph", style: .ghost) { [weak self] in
+                    self?.startRewrite(scope: .paragraph)
+                })
             } else {
                 let label = sentenceRange == paragraphRange ? "De-slopify sentence" : "De-slopify paragraph"
-                buttons.addArrangedSubview(actionButton(label, action: #selector(rewriteParagraph), primary: true))
+                buttons.addArrangedSubview(PillButton(title: label, style: .primary(accentColor)) { [weak self] in
+                    self?.startRewrite(scope: .paragraph)
+                })
             }
             stack.addArrangedSubview(buttons)
         } else {
-            stack.addArrangedSubview(wrappingLabel("Read-only text — rewrites are only offered in editable fields.", size: 11, weight: .regular, color: .secondaryLabelColor))
+            stack.addArrangedSubview(wrappingLabel("Read-only text", size: 11, weight: .regular, color: Palette.secondaryText))
         }
         return stack
     }
 
     private func buildLoadingView(target: RewriteTarget) -> NSView {
-        let stack = verticalStack(spacing: 8)
-        stack.addArrangedSubview(headerRow(
-            title: "De-slopifying \(target.scope.rawValue)…",
+        let stack = verticalStack(spacing: 12)
+        let header = headerRow(
+            title: "Rewriting \(target.scope.rawValue)…",
             badge: model.rawValue.capitalized,
-            badgeColor: .secondaryLabelColor,
+            badgeColor: Palette.secondaryText,
             closable: true
-        ))
+        )
+        stack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        let row = horizontalStack(spacing: 8)
+        let row = horizontalStack(spacing: 10)
         let spinner = NSProgressIndicator()
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.startAnimation(nil)
         row.addArrangedSubview(spinner)
-        let snippet = target.original.count > 110 ? String(target.original.prefix(110)) + "…" : target.original
-        row.addArrangedSubview(wrappingLabel(snippet, size: 12, weight: .regular, color: .secondaryLabelColor))
+        let snippet = target.original.count > 100 ? String(target.original.prefix(100)) + "…" : target.original
+        row.addArrangedSubview(wrappingLabel(snippet, size: 12.5, weight: .regular, color: Palette.secondaryText))
         stack.addArrangedSubview(row)
 
         let buttons = horizontalStack(spacing: 8)
-        buttons.addArrangedSubview(actionButton("Cancel", action: #selector(dismissCard), primary: false))
+        buttons.addArrangedSubview(PillButton(title: "Cancel", style: .ghost) { [weak self] in self?.hide() })
         stack.addArrangedSubview(buttons)
         return stack
     }
 
     private func buildReadyView(target: RewriteTarget, suggestion: String, remaining: Int, status: String?) -> NSView {
-        let stack = verticalStack(spacing: 10)
+        let stack = verticalStack(spacing: 12)
         let badgeText = remaining == 0 ? "Clean" : "\(remaining) cue\(remaining == 1 ? "" : "s") left"
-        let badgeColor: NSColor = remaining == 0 ? .systemGreen : accentColor.nsColor
-        stack.addArrangedSubview(headerRow(title: "Suggested \(target.scope.rawValue)", badge: badgeText, badgeColor: badgeColor, closable: true))
+        let badgeColor = remaining == 0 ? Palette.cleanGreen : accentColor.nsColor
+        let header = headerRow(title: "Suggested \(target.scope.rawValue)", badge: badgeText, badgeColor: badgeColor, closable: true)
+        stack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        let textBox = scrollTextBox(suggestion, maxHeight: 190)
-        stack.addArrangedSubview(textBox)
+        let box = suggestionBox(suggestion, barColor: badgeColor, width: 372, maxHeight: 190)
+        stack.addArrangedSubview(box)
+        box.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         let buttons = horizontalStack(spacing: 8)
-        buttons.addArrangedSubview(actionButton("Replace", action: #selector(applyReplacement), primary: true))
-        buttons.addArrangedSubview(actionButton("Copy", action: #selector(copySuggestion), primary: false))
-        buttons.addArrangedSubview(actionButton("Retry", action: #selector(retryRewrite), primary: false))
+        buttons.addArrangedSubview(PillButton(title: "Accept", style: .primary(accentColor)) { [weak self] in
+            self?.applyReplacement()
+        })
+        buttons.addArrangedSubview(PillButton(title: "Copy", style: .ghost) { [weak self] in
+            self?.copySuggestion()
+        })
+        buttons.addArrangedSubview(PillButton(title: "Retry", style: .ghost) { [weak self] in
+            self?.retryRewrite()
+        })
         stack.addArrangedSubview(buttons)
 
         if let status {
-            stack.addArrangedSubview(wrappingLabel(status, size: 11, weight: .medium, color: .secondaryLabelColor))
+            stack.addArrangedSubview(wrappingLabel(status, size: 11.5, weight: .medium, color: Palette.secondaryText))
         }
         return stack
     }
 
     private func buildErrorView(message: String) -> NSView {
-        let stack = verticalStack(spacing: 8)
-        stack.addArrangedSubview(headerRow(title: "Could not rewrite", badge: nil, badgeColor: nil, closable: true))
-        stack.addArrangedSubview(wrappingLabel(message, size: 12, weight: .regular, color: .secondaryLabelColor))
+        let stack = verticalStack(spacing: 12)
+        let header = headerRow(title: "Could not rewrite", badge: nil, badgeColor: nil, closable: true)
+        stack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        stack.addArrangedSubview(wrappingLabel(message, size: 12.5, weight: .regular, color: Palette.secondaryText))
         let buttons = horizontalStack(spacing: 8)
-        buttons.addArrangedSubview(actionButton("Retry", action: #selector(retryRewrite), primary: true))
-        buttons.addArrangedSubview(actionButton("Dismiss", action: #selector(dismissCard), primary: false))
+        buttons.addArrangedSubview(PillButton(title: "Retry", style: .primary(accentColor)) { [weak self] in
+            self?.retryRewrite()
+        })
+        buttons.addArrangedSubview(PillButton(title: "Dismiss", style: .ghost) { [weak self] in
+            self?.hide()
+        })
         stack.addArrangedSubview(buttons)
         return stack
     }
 
     private func headerRow(title: String, badge: String?, badgeColor: NSColor?, closable: Bool) -> NSView {
-        let row = horizontalStack(spacing: 6)
-        let dot = NSView()
-        dot.wantsLayer = true
-        dot.layer?.backgroundColor = accentColor.nsColor.cgColor
-        dot.layer?.cornerRadius = 4
-        dot.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8)])
-        row.addArrangedSubview(dot)
+        let row = horizontalStack(spacing: 8)
+        let mark = BrandMarkView(diameter: 22)
+        mark.color = accentColor.nsColor
+        row.addArrangedSubview(mark)
 
         let titleField = NSTextField(labelWithString: title)
         titleField.font = .systemFont(ofSize: 12, weight: .semibold)
-        titleField.textColor = .labelColor
+        titleField.textColor = Palette.secondaryText
         row.addArrangedSubview(titleField)
 
         if let badge, let badgeColor {
-            let pill = NSTextField(labelWithString: " \(badge) ")
-            pill.font = .systemFont(ofSize: 10, weight: .semibold)
-            pill.textColor = badgeColor
-            pill.drawsBackground = true
-            pill.backgroundColor = badgeColor.withAlphaComponent(0.14)
-            pill.wantsLayer = true
-            pill.layer?.cornerRadius = 4
-            row.addArrangedSubview(pill)
+            row.addArrangedSubview(StatusTagView(text: badge, tint: badgeColor))
         }
 
         let spacer = NSView()
@@ -417,50 +494,50 @@ final class SuggestionCard: NSObject {
         row.addArrangedSubview(spacer)
 
         if closable {
-            let close = NSButton(title: "×", target: self, action: #selector(dismissCard))
-            close.isBordered = false
-            close.font = .systemFont(ofSize: 15, weight: .medium)
-            close.contentTintColor = .secondaryLabelColor
-            row.addArrangedSubview(close)
+            row.addArrangedSubview(PillButton(title: "×", style: .icon) { [weak self] in self?.hide() })
         }
         return row
     }
 
-    private func scrollTextBox(_ text: String, maxHeight: CGFloat) -> NSView {
-        let width: CGFloat = 382
-        let font = NSFont.systemFont(ofSize: 13)
+    private func suggestionBox(_ text: String, barColor: NSColor, width: CGFloat, maxHeight: CGFloat) -> NSView {
+        let font = NSFont.systemFont(ofSize: 13.5, weight: .regular)
         let measured = (text as NSString).boundingRect(
-            with: CGSize(width: width - 20, height: .greatestFiniteMagnitude),
+            with: CGSize(width: width - 26, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: [.font: font]
         ).height
-        let boxHeight = min(maxHeight, max(36, ceil(measured) + 16))
+        let boxHeight = min(maxHeight, max(42, ceil(measured) + 20))
+
+        let container = SuggestionBoxView(barColor: barColor)
+        container.heightAnchor.constraint(equalToConstant: boxHeight).isActive = true
 
         let scroll = NSScrollView()
-        scroll.hasVerticalScroller = measured + 16 > maxHeight
-        scroll.drawsBackground = true
-        scroll.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.65)
-        scroll.wantsLayer = true
-        scroll.layer?.cornerRadius = 6
-        scroll.layer?.borderWidth = 1
-        scroll.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.6).cgColor
+        scroll.hasVerticalScroller = measured + 20 > maxHeight
+        scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.heightAnchor.constraint(equalToConstant: boxHeight).isActive = true
+        container.addSubview(scroll)
 
-        let textView = NSTextView(frame: CGRect(x: 0, y: 0, width: width, height: boxHeight))
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 3),
+            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: container.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+
+        let textView = NSTextView(frame: CGRect(x: 0, y: 0, width: width - 3, height: boxHeight))
         textView.isEditable = false
         textView.isSelectable = true
         textView.drawsBackground = false
         textView.font = font
-        textView.textColor = .labelColor
-        textView.textContainerInset = NSSize(width: 8, height: 8)
+        textView.textColor = Palette.primaryText
+        textView.textContainerInset = NSSize(width: 10, height: 10)
         textView.string = text
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
         scroll.documentView = textView
-        return scroll
+        return container
     }
 
     private func wrappingLabel(_ text: String, size: CGFloat, weight: NSFont.Weight, color: NSColor) -> NSTextField {
@@ -470,14 +547,6 @@ final class SuggestionCard: NSObject {
         field.isSelectable = false
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return field
-    }
-
-    private func actionButton(_ title: String, action: Selector, primary: Bool) -> NSButton {
-        let button = NSButton(title: title, target: self, action: action)
-        button.bezelStyle = .rounded
-        button.controlSize = .small
-        if primary { button.bezelColor = accentColor.nsColor }
-        return button
     }
 
     private func verticalStack(spacing: CGFloat) -> NSStackView {
