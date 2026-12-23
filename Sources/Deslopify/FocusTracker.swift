@@ -25,7 +25,17 @@ struct Reading {
 /// a refresh by at most that timeout.
 final class FocusTracker {
     var onReading: (Reading?) -> Void = { _ in }
+    var onWindowMoved: () -> Void = {}
     var enabled = true { didSet { refresh() } }
+    var pausedForMotion = false {
+        didSet {
+            if pausedForMotion {
+                onReading(nil)
+            } else {
+                refresh()
+            }
+        }
+    }
 
     private let highlighter = Highlighter.standard
     private let scorer = PassageScorer.standard
@@ -70,8 +80,13 @@ final class FocusTracker {
             element.set("AXEnhancedUserInterface", kCFBooleanTrue)
         }
         var created: AXObserver?
-        let callback: AXObserverCallback = { _, _, _, refcon in
-            Unmanaged<FocusTracker>.fromOpaque(refcon!).takeUnretainedValue().refresh()
+        let callback: AXObserverCallback = { _, _, notification, refcon in
+            let tracker = Unmanaged<FocusTracker>.fromOpaque(refcon!).takeUnretainedValue()
+            let name = notification as String
+            if name == kAXWindowMovedNotification || name == kAXWindowResizedNotification {
+                tracker.onWindowMoved()
+            }
+            tracker.refresh()
         }
         guard AXObserverCreate(pid, callback, &created) == .success, let created else { return refresh() }
         let refcon = Unmanaged.passUnretained(self).toOpaque()
@@ -85,7 +100,7 @@ final class FocusTracker {
     }
 
     func refresh() {
-        onReading(enabled ? read() : nil)
+        onReading(enabled && !pausedForMotion ? read() : nil)
     }
 
     private func read() -> Reading? {

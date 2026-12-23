@@ -23,6 +23,19 @@ final class Overlay {
         didSet { card.onApplied = onApplied }
     }
 
+    var isCardVisible: Bool { card.isVisible }
+
+    func setMotionHidden(_ hidden: Bool) {
+        guard hidden else { return }
+        hideTimer?.invalidate()
+        hideTimer = nil
+        readOnlyScan = nil
+        readOnlyWindow.orderOut(nil)
+        squiggleWindow.orderOut(nil)
+        badgeWindow.orderOut(nil)
+        if card.isVisible, !card.isPinned { card.hide() }
+    }
+
     private let readOnlyWindow = FloatingPanel(interactive: false)
     private let readOnlyView = ReadOnlyOverlayView()
     private let squiggleWindow = FloatingPanel(interactive: false)
@@ -67,13 +80,24 @@ final class Overlay {
         if card.isReadOnly, !card.matchesReadOnlyPid(scan.pid) {
             card.hide()
         }
+        let wasHidden = !readOnlyWindow.isVisible
         let frame = ScreenSpace.appKit(scan.windowFrame)
         if readOnlyWindow.frame != frame { readOnlyWindow.setFrame(frame, display: false) }
         readOnlyView.origin = frame.origin
         readOnlyView.color = color.nsColor
         readOnlyView.scan = scan
         readOnlyView.needsDisplay = true
-        readOnlyWindow.orderFrontRegardless()
+        if wasHidden {
+            readOnlyWindow.alphaValue = 0
+            readOnlyWindow.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.12
+                readOnlyWindow.animator().alphaValue = 1
+            }
+        } else {
+            readOnlyWindow.alphaValue = 1
+            readOnlyWindow.orderFrontRegardless()
+        }
         if squiggleWindow.isVisible { squiggleWindow.orderFrontRegardless() }
         if badgeWindow.isVisible { badgeWindow.orderFrontRegardless() }
         if !card.isPinned { hover() }

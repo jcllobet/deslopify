@@ -83,6 +83,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             overlay.show(reading)
             self.log(reading)
         }
+        tracker.onWindowMoved = { [weak self] in
+            self?.scanner.notifyMotion(settleDelay: 0.25)
+        }
+        scanner.onMotionChanged = { [weak self] moving in
+            self?.tracker.pausedForMotion = moving
+            overlay.setMotionHidden(moving)
+        }
+        scanner.isPausedForHover = { overlay.isCardVisible }
         scanner.onScan = { [weak self] scan in
             self?.latestScan = scan
             overlay.showReadOnly(scan)

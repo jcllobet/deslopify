@@ -23,16 +23,24 @@ struct WindowScan {
     let passages: [PassageFlag]
 }
 
-/// Scans visible read-only text in the frontmost window (Chrome, Slack, native apps) on a background queue
-/// to highlight AI slop phrases and AI-style passages without offering edits.
+/// Scans visible read-only text in the frontmost window (Chrome, Slack, native apps) on a background queue.
+///
+/// Immediately hides highlights whenever the screen is in motion (scrolling, dragging, resizing, switching apps)
+/// and only shows fresh highlights after motion settles and a clean scan finishes.
 final class WindowScanner {
     var onScan: (WindowScan?) -> Void = { _ in }
+    var onMotionChanged: (Bool) -> Void = { _ in }
+    var isPausedForHover: () -> Bool = { false }
     var enabled = true {
         didSet {
             if !enabled {
+                generation &+= 1
+                settleTimer?.invalidate()
+                settleTimer = nil
+                isInMotion = false
                 DispatchQueue.main.async { self.onScan(nil) }
             } else {
-                scheduleScan(delay: 0.05)
+                scheduleScan(delay: 0.08)
             }
         }
     }
@@ -41,13 +49,16 @@ final class WindowScanner {
     private let queue = DispatchQueue(label: "com.jcllobet.deslopify.windowscan", qos: .utility)
     private let highlighter = Highlighter.standard
     private let scorer = PassageScorer.standard
-    private var timer: Timer?
-    private var debounceTimer: Timer?
-    private var scrollMonitor: Any?
+    private var idleTimer: Timer?
+    private var settleTimer: Timer?
+    private var globalScrollMonitor: Any?
+    private var localScrollMonitor: Any?
+    private var keyMonitor: Any?
     private var activePid: pid_t = 0
     private var activeBundle: String?
     private var generation: UInt64 = 0
     private var inFlight = false
+    private var isInMotion = false
     private var matchCache: [String: [SlopMatch]] = [:]
     private var scoreCache: [String: PassageScorer.Result] = [:]
 
@@ -61,8 +72,9 @@ final class WindowScanner {
         kAXSliderRole, kAXIncrementorRole, kAXColorWellRole, kAXProgressIndicatorRole,
         kAXBusyIndicatorRole, kAXSheetRole, kAXDrawerRole, "AXMenuButton", "AXRelevanceIndicator",
     ]
-    private static let maxNodes = 2600
-    private static let maxDuration: TimeInterval = 0.14
+    private static let scrollKeyCodes: Set<UInt16> = [115, 116, 119, 121, 125, 126]
+    private static let maxNodes = 4000
+    private static let maxDuration: TimeInterval = 0.40
     private static let maxMarks = 80
     private static let maxCacheEntries = 400
 
@@ -73,13 +85,44 @@ final class WindowScanner {
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             self?.activate(app)
         }
-        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.scrollWheel]) { [weak self] _ in
-            guard let self, self.enabled else { return }
-            self.scheduleScan(delay: 0.18)
+        globalScrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
+            self?.handleScroll(event)
+        }
+        localScrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
+            self?.handleScroll(event)
+            return event
+        }
+        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self, self.excludedFrame == nil, Self.scrollKeyCodes.contains(event.keyCode) else { return }
+            self.notifyMotion(settleDelay: 0.28)
         }
         if let app = NSWorkspace.shared.frontmostApplication { activate(app) }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
-            self?.triggerScan()
+        idleTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self, !self.isInMotion, !self.isPausedForHover() else { return }
+            self.triggerScan()
+        }
+    }
+
+    /// Immediately clears stale highlights and waits `settleDelay` after the last motion event before re-scanning.
+    func notifyMotion(settleDelay: TimeInterval = 0.28) {
+        let wasMoving = isInMotion
+        isInMotion = true
+        generation &+= 1
+        onScan(nil)
+        if !wasMoving { onMotionChanged(true) }
+        scheduleScan(delay: settleDelay)
+    }
+
+    private func handleScroll(_ event: NSEvent) {
+        guard enabled || excludedFrame != nil else { return }
+        let momentum = event.momentumPhase
+        let phase = event.phase
+        if momentum == .ended || momentum == .cancelled {
+            notifyMotion(settleDelay: 0.10)
+        } else if phase == .ended || phase == .cancelled {
+            notifyMotion(settleDelay: 0.22)
+        } else {
+            notifyMotion(settleDelay: 0.30)
         }
     }
 
@@ -89,21 +132,26 @@ final class WindowScanner {
         if pid != activePid {
             activePid = pid
             activeBundle = app.bundleIdentifier
-            generation &+= 1
-            onScan(nil)
+            notifyMotion(settleDelay: 0.12)
+        } else {
+            scheduleScan(delay: 0.10)
         }
-        scheduleScan(delay: 0.08)
     }
 
     private func scheduleScan(delay: TimeInterval) {
-        debounceTimer?.invalidate()
-        debounceTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            self?.triggerScan()
+        settleTimer?.invalidate()
+        settleTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.settleTimer = nil
+            let wasMoving = self.isInMotion
+            self.isInMotion = false
+            if wasMoving { self.onMotionChanged(false) }
+            self.triggerScan()
         }
     }
 
     func triggerScan() {
-        guard enabled, activePid != 0, !inFlight else { return }
+        guard enabled, activePid != 0, !inFlight, !isInMotion else { return }
         inFlight = true
         let pid = activePid
         let bundle = activeBundle
@@ -115,7 +163,7 @@ final class WindowScanner {
             let result = self.performScan(pid: pid, bundleId: bundle, excludedFrame: excluded)
             DispatchQueue.main.async {
                 self.inFlight = false
-                guard self.enabled, self.generation == gen else { return }
+                guard self.enabled, !self.isInMotion, self.generation == gen else { return }
                 self.onScan(result)
             }
         }
