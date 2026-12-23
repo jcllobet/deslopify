@@ -1,57 +1,150 @@
 import AppKit
 import DeslopCore
 
-/// A click-through window over the focused text element that draws squiggles and a phrase-count badge.
+/// Click-through squiggle layer, clickable Grammarly-style badge, and floating rewrite card.
 final class Overlay {
-    static let red = NSColor(srgbRed: 0.98, green: 0.17, blue: 0.25, alpha: 1)
-
-    private let window = Overlay.panel()
-    private let view = SquiggleView()
-    private let tip = Tooltip()
-    private var reading: Reading?
-    private var mouseMonitor: Any?
-
-    init() {
-        window.contentView = view
-        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in self?.hover() }
+    var color: HighlightColor = .orange {
+        didSet {
+            view.color = color.nsColor
+            badgeView.color = color.nsColor
+            card.accentColor = color
+            view.needsDisplay = true
+            badgeView.needsDisplay = true
+        }
     }
 
-    static func panel() -> NSPanel {
-        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.ignoresMouseEvents = true
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        return panel
+    var model: ClaudeModel = .sonnet {
+        didSet { card.model = model }
+    }
+
+    var onApplied: () -> Void = {} {
+        didSet { card.onApplied = onApplied }
+    }
+
+    private let squiggleWindow = FloatingPanel(interactive: false)
+    private let view = SquiggleView()
+    private let badgeWindow = FloatingPanel(interactive: true)
+    private let badgeView = BadgeView()
+    private let card = SuggestionCard()
+
+    private var reading: Reading?
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
+    private var keyMonitor: Any?
+    private var hideTimer: Timer?
+
+    init() {
+        squiggleWindow.contentView = view
+        badgeWindow.contentView = badgeView
+        badgeView.onClick = { [weak self] in self?.openFromBadge() }
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
+            self?.hover()
+        }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
+            self?.hover()
+            return event
+        }
+        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            if event.keyCode == 53, self?.card.isVisible == true {
+                self?.card.hide()
+            }
+        }
     }
 
     func show(_ reading: Reading?) {
         self.reading = reading
         guard let reading, reading.phraseCount > 0 || isStrong(reading.passage) else {
-            window.orderOut(nil)
-            tip.hide()
+            squiggleWindow.orderOut(nil)
+            badgeWindow.orderOut(nil)
+            if card.isVisible {
+                if let reading, card.isPinned, card.matchesElement(reading.element) { return }
+                card.hide()
+            }
             return
         }
+
+        if card.isVisible, !card.matchesElement(reading.element) {
+            card.hide()
+        }
+
         let frame = ScreenSpace.appKit(reading.frame.insetBy(dx: -4, dy: -6))
-        if window.frame != frame { window.setFrame(frame, display: false) }
+        if squiggleWindow.frame != frame { squiggleWindow.setFrame(frame, display: false) }
         view.origin = frame.origin
+        view.color = color.nsColor
         view.reading = reading
         view.needsDisplay = true
-        window.orderFrontRegardless()
-        hover()
+        squiggleWindow.orderFrontRegardless()
+
+        updateBadge(reading: reading, overlayFrame: frame)
+        if !card.isPinned { hover() }
+    }
+
+    private func updateBadge(reading: Reading, overlayFrame: CGRect) {
+        let strong = isStrong(reading.passage)
+        let count = reading.phraseCount
+        let label = !strong ? "\(count)" : count > 0 ? "\(count) · AI-style" : "AI-style"
+        badgeView.label = label
+        badgeView.strong = strong
+        badgeView.color = color.nsColor
+        badgeView.clickable = reading.isEditable
+        let size = badgeView.preferredSize
+        let badgeFrame = CGRect(
+            x: overlayFrame.maxX - size.width - 6,
+            y: overlayFrame.minY + 4,
+            width: size.width,
+            height: size.height
+        )
+        badgeWindow.ignoresMouseEvents = !reading.isEditable
+        if badgeWindow.frame != badgeFrame { badgeWindow.setFrame(badgeFrame, display: false) }
+        badgeView.needsDisplay = true
+        badgeWindow.orderFrontRegardless()
+    }
+
+    private func openFromBadge() {
+        guard let reading, reading.isEditable else { return }
+        hideTimer?.invalidate()
+        card.showPreview(reading: reading, mark: reading.marks.first, anchor: badgeWindow.frame)
     }
 
     private func hover() {
-        guard let reading else { return tip.hide() }
+        guard !card.isPinned else { return }
+        guard let reading else {
+            scheduleHide()
+            return
+        }
         let mouse = NSEvent.mouseLocation
+        if card.isVisible, card.frame.insetBy(dx: -10, dy: -10).contains(mouse) {
+            hideTimer?.invalidate()
+            return
+        }
+        if !badgeWindow.ignoresMouseEvents, badgeWindow.frame.insetBy(dx: -4, dy: -4).contains(mouse) {
+            hideTimer?.invalidate()
+            return
+        }
         for mark in reading.marks {
-            for rect in mark.rects where ScreenSpace.appKit(rect).insetBy(dx: -2, dy: -4).contains(mouse) {
-                return tip.show("Slop phrase: “\(mark.phrase)”", near: ScreenSpace.appKit(rect))
+            for rect in mark.rects {
+                let appRect = ScreenSpace.appKit(rect)
+                if appRect.insetBy(dx: -2, dy: -4).contains(mouse) {
+                    hideTimer?.invalidate()
+                    card.showPreview(reading: reading, mark: mark, anchor: appRect)
+                    return
+                }
             }
         }
-        tip.hide()
+        if card.isVisible { scheduleHide() }
+    }
+
+    private func scheduleHide() {
+        guard hideTimer == nil else { return }
+        hideTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.hideTimer = nil
+            guard !self.card.isPinned else { return }
+            let mouse = NSEvent.mouseLocation
+            if self.card.isVisible, !self.card.frame.insetBy(dx: -10, dy: -10).contains(mouse) {
+                self.card.hide()
+            }
+        }
     }
 
     func isStrong(_ passage: PassageScorer.Result) -> Bool {
@@ -63,17 +156,17 @@ final class Overlay {
 final class SquiggleView: NSView {
     var reading: Reading?
     var origin: CGPoint = .zero
+    var color: NSColor = HighlightColor.orange.nsColor
 
     override func draw(_ dirtyRect: NSRect) {
         guard let reading else { return }
-        Overlay.red.setStroke()
+        color.setStroke()
         for mark in reading.marks {
             for rect in mark.rects {
                 let local = ScreenSpace.appKit(rect).offsetBy(dx: -origin.x, dy: -origin.y)
                 squiggle(from: local.minX, to: local.maxX, y: local.minY - 1).stroke()
             }
         }
-        drawBadge(reading)
     }
 
     private func squiggle(from start: CGFloat, to end: CGFloat, y: CGFloat) -> NSBezierPath {
@@ -90,43 +183,40 @@ final class SquiggleView: NSView {
         }
         return path
     }
-
-    private func drawBadge(_ reading: Reading) {
-        let strong: Bool
-        if case .scored(_, true) = reading.passage { strong = true } else { strong = false }
-        let count = reading.phraseCount
-        let label = !strong ? "\(count)" : count > 0 ? "\(count) · AI-style" : "AI-style"
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.white,
-        ]
-        let size = (label as NSString).size(withAttributes: attributes)
-        let badge = CGRect(x: bounds.maxX - size.width - 14, y: 2, width: size.width + 10, height: size.height + 4)
-        Overlay.red.withAlphaComponent(strong ? 0.95 : 0.8).setFill()
-        NSBezierPath(roundedRect: badge, xRadius: badge.height / 2, yRadius: badge.height / 2).fill()
-        (label as NSString).draw(at: CGPoint(x: badge.minX + 5, y: badge.minY + 2), withAttributes: attributes)
-    }
 }
 
-final class Tooltip {
-    private let window = Overlay.panel()
-    private let field = NSTextField(labelWithString: "")
+final class BadgeView: NSView {
+    var label = ""
+    var strong = false
+    var clickable = false
+    var color: NSColor = HighlightColor.orange.nsColor
+    var onClick: () -> Void = {}
 
-    init() {
-        field.font = .systemFont(ofSize: 12)
-        field.textColor = .white
-        field.drawsBackground = true
-        field.backgroundColor = NSColor(white: 0.12, alpha: 0.95)
-        field.wantsLayer = true
-        field.layer?.cornerRadius = 5
-        window.contentView = field
+    private var attributes: [NSAttributedString.Key: Any] {
+        [.font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.white]
     }
 
-    func show(_ text: String, near rect: CGRect) {
-        field.stringValue = "  \(text)  "
-        let size = field.fittingSize
-        window.setFrame(CGRect(x: rect.minX, y: rect.minY - size.height - 8, width: size.width, height: size.height + 4), display: true)
-        window.orderFrontRegardless()
+    var preferredSize: CGSize {
+        let textSize = (label as NSString).size(withAttributes: attributes)
+        return CGSize(width: ceil(textSize.width) + 12, height: ceil(textSize.height) + 6)
     }
 
-    func hide() { window.orderOut(nil) }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if clickable { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if clickable { onClick() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        color.withAlphaComponent(strong ? 0.96 : 0.86).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+        let textSize = (label as NSString).size(withAttributes: attributes)
+        let origin = CGPoint(x: (bounds.width - textSize.width) / 2, y: (bounds.height - textSize.height) / 2)
+        (label as NSString).draw(at: origin, withAttributes: attributes)
+    }
 }

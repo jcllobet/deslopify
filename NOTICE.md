@@ -12,4 +12,9 @@
 [DualDet-v3-9B](https://huggingface.co/ecogpt/dualdet-v3-9b) by [EcoGPT](https://ecogpt.com).
 Its use is subject to the [EcoGPT Attribution License](EcoGPT-LICENSE.txt), which requires this credit.
 
+## Humanizer rewrite skill
+
+`Sources/DeslopCore/Resources/Humanizer.md` comes from [blader/humanizer](https://github.com/blader/humanizer)
+by Siqi Chen, licensed under the [MIT License](Humanizer-LICENSE.txt).
+
 A flag is a style cue, never proof of authorship.

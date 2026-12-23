@@ -1,8 +1,8 @@
 # Deslopify
 
-A macOS menu bar app that underlines AI clichés ("slop") in any text field, Grammarly-style.
+A macOS menu bar app that underlines AI clichés ("slop") in any text field, Grammarly-style, and proposes humanized rewrites using your local Claude Code subscription.
 
-It reads the focused text field through the Accessibility API and draws red squiggles in a click-through overlay. Hover a squiggle to see the phrase. A badge shows the phrase count, and it shows **AI-style** when a passage of 45+ words gets a strong signal. Everything runs locally. No text leaves the Mac.
+It reads the focused text field through the Accessibility API and draws orange squiggles (configurable in the menu bar) in a click-through overlay. Hover a squiggle or click the badge in any editable field to see the flagged phrase and rewrite the sentence or paragraph with the [Humanizer](https://github.com/blader/humanizer) skill via `claude -p`, then replace it in place. Read-only text fields show the cue without rewrite buttons. Detection runs locally; rewrites run only when you click a button and go through your own Claude Code CLI.
 
 The phrase rules and passage scorer come from [Slop Sans](https://github.com/context-dot-dev/slopsans). Deslopify reproduces the font's matching in Swift, so it works in every app and font. See [NOTICE.md](NOTICE.md). A flag is a style cue, never proof of authorship.
 
@@ -17,7 +17,7 @@ open dist/Deslopify.app
 
 On first launch, macOS asks for Accessibility access. Turn on **Deslopify** in System Settings › Privacy & Security › Accessibility. The app starts as soon as access is granted. The build signs with your first "Apple Development" identity so the grant survives rebuilds. Set `DESLOPIFY_SIGN_IDENTITY` to override it.
 
-The menu bar item (text icon with an x) turns underlining on and off, shows the counts for the focused field, and has **Open at login**.
+The menu bar item (text icon with an x) turns underlining on and off, lets you pick the **Highlight color** (Orange default, Red, Amber, Purple, Blue) and **Rewrite model** (Claude Sonnet default, Haiku, Opus), shows the counts for the focused field, and has **Open at login**.
 
 ## CLI
 
@@ -26,6 +26,7 @@ swift build --product deslop
 echo "Let that sink in. We delve into the intricacies of innovation." | .build/debug/deslop
 # [Let that sink in]. We [delve into the intricacies of innovation].
 .build/debug/deslop --score < draft.txt
+.build/debug/deslop --rewrite < draft.txt
 ```
 
 ## How it works

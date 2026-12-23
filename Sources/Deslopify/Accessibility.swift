@@ -1,6 +1,12 @@
 import AppKit
 import ApplicationServices
 
+enum ReplaceOutcome {
+    case replaced
+    case staleText
+    case copiedFallback
+}
+
 extension AXUIElement {
     static let systemWide = AXUIElementCreateSystemWide()
 
@@ -17,8 +23,23 @@ extension AXUIElement {
         return (value as! AXUIElement)
     }
 
-    func set(_ attribute: String, _ value: CFTypeRef) {
-        AXUIElementSetAttributeValue(self, attribute as CFString, value)
+    func isSettable(_ attribute: String) -> Bool {
+        var settable: DarwinBoolean = false
+        return AXUIElementIsAttributeSettable(self, attribute as CFString, &settable) == .success && settable.boolValue
+    }
+
+    @discardableResult
+    func set(_ attribute: String, _ value: CFTypeRef) -> Bool {
+        AXUIElementSetAttributeValue(self, attribute as CFString, value) == .success
+    }
+
+    var isEditable: Bool {
+        guard string(kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { return false }
+        if isSettable(kAXValueAttribute) || isSettable(kAXSelectedTextAttribute) { return true }
+        if let ancestor = element("AXEditableAncestor") {
+            return ancestor.isSettable(kAXValueAttribute) || ancestor.isSettable(kAXSelectedTextAttribute)
+        }
+        return false
     }
 
     var pid: pid_t? {
@@ -45,6 +66,49 @@ extension AXUIElement {
         guard AXUIElementCopyParameterizedAttributeValue(self, kAXBoundsForRangeParameterizedAttribute as CFString, parameter, &result) == .success,
               let rect = unpack(result, CGRect.self, .cgRect), rect.width > 0, rect.height > 0 else { return nil }
         return rect
+    }
+
+    /// Replaces `expectedOriginal` at `range` using selection-replace first (preserving rich text),
+    /// then whole-value replace, and finally copying to clipboard if the app blocks AX writes.
+    func replace(range: NSRange, expectedOriginal: String, with replacement: String) -> ReplaceOutcome {
+        guard let current = string(kAXValueAttribute) else { return copyFallback(replacement, select: nil) }
+        let ns = current as NSString
+        let target: NSRange
+        if NSMaxRange(range) <= ns.length, ns.substring(with: range) == expectedOriginal {
+            target = range
+        } else {
+            let found = ns.range(of: expectedOriginal, options: .literal)
+            guard found.location != NSNotFound else { return .staleText }
+            target = found
+        }
+        let expectedFull = ns.replacingCharacters(in: target, with: replacement)
+
+        var cfRange = CFRange(location: target.location, length: target.length)
+        if let rangeValue = AXValueCreate(.cfRange, &cfRange),
+           set(kAXSelectedTextRangeAttribute, rangeValue),
+           set(kAXSelectedTextAttribute, replacement as CFString),
+           string(kAXValueAttribute) == expectedFull {
+            return .replaced
+        }
+
+        if set(kAXValueAttribute, expectedFull as CFString),
+           string(kAXValueAttribute) == expectedFull {
+            return .replaced
+        }
+
+        return copyFallback(replacement, select: target)
+    }
+
+    private func copyFallback(_ replacement: String, select range: NSRange?) -> ReplaceOutcome {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(replacement, forType: .string)
+        if let range {
+            var cfRange = CFRange(location: range.location, length: range.length)
+            if let rangeValue = AXValueCreate(.cfRange, &cfRange) {
+                set(kAXSelectedTextRangeAttribute, rangeValue)
+            }
+        }
+        return .copiedFallback
     }
 }
 

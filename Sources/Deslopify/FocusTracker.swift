@@ -4,10 +4,14 @@ import DeslopCore
 
 struct Mark {
     let phrase: String
+    let range: NSRange
     let rects: [CGRect]
 }
 
 struct Reading {
+    let element: AXUIElement
+    let text: String
+    let isEditable: Bool
     let frame: CGRect
     let marks: [Mark]
     let phraseCount: Int
@@ -88,7 +92,8 @@ final class FocusTracker {
         guard let element = AXUIElement.systemWide.element(kAXFocusedUIElementAttribute),
               element.pid != getpid(),
               let role = element.string(kAXRoleAttribute),
-              FocusTracker.textRoles.contains(role) || isEditable(element),
+              let editable = Optional(element.isEditable),
+              FocusTracker.textRoles.contains(role) || editable,
               element.string(kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
               let text = element.string(kAXValueAttribute),
               text.utf16.count <= FocusTracker.maxTextLength,
@@ -107,7 +112,7 @@ final class FocusTracker {
             geometry = TextGeometry(element: element, text: text, probe: NSRange(location: first.location, length: 1))
         }
         guard let geometry else {
-            return Reading(frame: frame, marks: [], phraseCount: 0, passage: cachedPassage)
+            return Reading(element: element, text: text, isEditable: editable, frame: frame, marks: [], phraseCount: 0, passage: cachedPassage)
         }
         let nsText = text as NSString
         let visible = element.visibleRange
@@ -117,17 +122,13 @@ final class FocusTracker {
         let clip = frame.insetBy(dx: -2, dy: -4)
         let marks = candidates.map { range in
             Mark(phrase: nsText.substring(with: range),
+                 range: range,
                  rects: lineRects(geometry, range, nsText).compactMap { rect in
                      let clipped = rect.intersection(clip)
                      return clipped.isNull || clipped.width < 1 ? nil : clipped
                  })
         }
-        return Reading(frame: frame, marks: marks, phraseCount: cachedRanges.count, passage: cachedPassage)
-    }
-
-    private func isEditable(_ element: AXUIElement) -> Bool {
-        var settable: DarwinBoolean = false
-        return AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
+        return Reading(element: element, text: text, isEditable: editable, frame: frame, marks: marks, phraseCount: cachedRanges.count, passage: cachedPassage)
     }
 
     /// Splits a phrase into one rect per visual line. A whole-range rect spans every line it touches.

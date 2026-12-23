@@ -4,12 +4,35 @@ import DeslopCore
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private static let colorKey = "highlightColor"
+    private static let modelKey = "rewriteModel"
+
     private let tracker = FocusTracker()
     private var overlay: Overlay?
     private var status: NSStatusItem!
     private var latest: Reading?
     private var lastLog = ""
     private let logging = CommandLine.arguments.contains("--log")
+
+    private var highlightColor: HighlightColor {
+        get {
+            UserDefaults.standard.string(forKey: Self.colorKey).flatMap(HighlightColor.init(rawValue:)) ?? .orange
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: Self.colorKey)
+            overlay?.color = newValue
+        }
+    }
+
+    private var rewriteModel: ClaudeModel {
+        get {
+            UserDefaults.standard.string(forKey: Self.modelKey).flatMap(ClaudeModel.init(rawValue:)) ?? .sonnet
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: Self.modelKey)
+            overlay?.model = newValue
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -35,6 +58,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func begin() {
         let overlay = Overlay()
+        overlay.color = highlightColor
+        overlay.model = rewriteModel
+        overlay.onApplied = { [weak self] in self?.tracker.refresh() }
         self.overlay = overlay
         tracker.onReading = { [weak self] reading in
             self?.latest = reading
@@ -48,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard logging else { return }
         let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
         let line = reading.map { r in
-            "\(app) phrases=\(r.phraseCount) passage=\(r.passage) marks=" + r.marks.map { "\($0.phrase)@\($0.rects.map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width))x\(Int($0.height))" })" }.joined(separator: " | ")
+            "\(app) editable=\(r.isEditable) phrases=\(r.phraseCount) passage=\(r.passage) marks=" + r.marks.map { "\($0.phrase)@\($0.rects.map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width))x\(Int($0.height))" })" }.joined(separator: " | ")
         } ?? "\(app) none"
         if line != lastLog {
             lastLog = line
@@ -66,12 +92,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggle.target = self
         toggle.state = tracker.enabled ? .on : .off
         menu.addItem(.separator())
+
         if let latest {
             menu.addItem(withTitle: "\(latest.phraseCount) slop phrase\(latest.phraseCount == 1 ? "" : "s") in this field", action: nil, keyEquivalent: "")
             menu.addItem(withTitle: passageText(latest.passage), action: nil, keyEquivalent: "")
         } else {
             menu.addItem(withTitle: trusted ? "Focus a text field to check it" : "Waiting for Accessibility access", action: nil, keyEquivalent: "")
         }
+        menu.addItem(.separator())
+
+        let colorItem = menu.addItem(withTitle: "Highlight color", action: nil, keyEquivalent: "")
+        let colorMenu = NSMenu()
+        for option in HighlightColor.allCases {
+            let item = colorMenu.addItem(withTitle: option.label, action: #selector(selectColor(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option.rawValue
+            item.state = option == highlightColor ? .on : .off
+        }
+        colorItem.submenu = colorMenu
+
+        let modelItem = menu.addItem(withTitle: "Rewrite model", action: nil, keyEquivalent: "")
+        let modelMenu = NSMenu()
+        for option in ClaudeModel.allCases {
+            let item = modelMenu.addItem(withTitle: option.label, action: #selector(selectModel(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option.rawValue
+            item.state = option == rewriteModel ? .on : .off
+        }
+        modelItem.submenu = modelMenu
+
         menu.addItem(.separator())
         let login = menu.addItem(withTitle: "Open at login", action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self
@@ -91,6 +140,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggle() { tracker.enabled.toggle() }
 
+    @objc private func selectColor(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let color = HighlightColor(rawValue: raw) else { return }
+        highlightColor = color
+    }
+
+    @objc private func selectModel(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let model = ClaudeModel(rawValue: raw) else { return }
+        rewriteModel = model
+    }
+
     @objc private func openAccessibility() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
@@ -109,7 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func about() {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.orderFrontStandardAboutPanel(options: [
-            .credits: NSAttributedString(string: "Phrase rules from Slop Sans by Context.dev.\nPassage scorer distilled from DualDet-v3-9B. Powered by EcoGPT — https://ecogpt.com\nA flag is a style cue, never proof of authorship."),
+            .credits: NSAttributedString(string: "Phrase rules from Slop Sans by Context.dev.\nPassage scorer distilled from DualDet-v3-9B. Powered by EcoGPT — https://ecogpt.com\nRewrite guidance from Humanizer by Siqi Chen (MIT) via your local Claude Code CLI.\nA flag is a style cue, never proof of authorship."),
         ])
     }
 }

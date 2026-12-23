@@ -9,7 +9,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/Deslopify" "$app/Contents/MacOS/Deslopify"
 cp -R "$bin/deslopify_DeslopCore.bundle" "$app/Contents/Resources/"
-cp NOTICE.md EcoGPT-LICENSE.txt "$app/Contents/Resources/"
+cp NOTICE.md EcoGPT-LICENSE.txt Humanizer-LICENSE.txt "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

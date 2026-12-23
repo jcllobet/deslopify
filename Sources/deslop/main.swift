@@ -3,10 +3,34 @@ import Foundation
 
 let arguments = CommandLine.arguments.dropFirst()
 let scoreMode = arguments.contains("--score")
+let rewriteMode = arguments.contains("--rewrite")
 let words = arguments.filter { !$0.hasPrefix("--") }
 let input = words.isEmpty
     ? String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
     : words.joined(separator: " ")
+
+if rewriteMode {
+    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    let ns = trimmed as NSString
+    let ranges = Highlighter.standard.ranges(in: trimmed)
+    let phrases = ranges.map { ns.substring(with: $0) }
+    let semaphore = DispatchSemaphore(value: 0)
+    final class Box: @unchecked Sendable { var value: Result<String, HumanizerError>? }
+    let box = Box()
+    Humanizer.standard.rewrite(text: trimmed, scope: .paragraph, flaggedPhrases: phrases) { result in
+        box.value = result
+        semaphore.signal()
+    }
+    semaphore.wait()
+    switch box.value! {
+    case .success(let rewritten):
+        print(rewritten)
+        exit(0)
+    case .failure(let error):
+        FileHandle.standardError.write("\(error.localizedDescription)\n".data(using: .utf8)!)
+        exit(1)
+    }
+}
 
 if scoreMode {
     switch PassageScorer.standard.score(input) {
