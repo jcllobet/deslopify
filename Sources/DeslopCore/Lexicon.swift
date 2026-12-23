@@ -3,6 +3,7 @@ import Foundation
 /// The phrase data that Slop Sans compiles into its font, loaded from the bundled resource files.
 public struct Lexicon: Sendable {
     public let words: Set<String>
+    public let learned: Set<String>
     public let cues: [String]
 
     public static let standard = Lexicon(directory: Bundle.module.resourceURL!.appendingPathComponent("Resources"))
@@ -39,9 +40,11 @@ public struct Lexicon: Sendable {
             words.formUnion(Lexicon.expand(line))
         }
         let training = try! String(contentsOf: directory.appendingPathComponent("training.txt"), encoding: .utf8)
-        words.formUnion(Lexicon.learnedPairs(training))
+        let learnedSet = Set(Lexicon.learnedPairs(training))
+        words.formUnion(learnedSet)
         words.subtract(Lexicon.slopSansCues)
         self.words = words
+        self.learned = learnedSet.subtracting(Lexicon.slopSansCues)
         self.cues = Lexicon.slopSansCues
     }
 

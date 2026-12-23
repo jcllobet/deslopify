@@ -4,11 +4,16 @@ import DeslopCore
 
 struct ReadOnlyMark {
     let phrase: String
+    let category: SlopCategory
+    let certainty: Certainty
     let rects: [CGRect]
 }
 
 struct PassageFlag {
     let frame: CGRect
+    let certainty: Certainty
+    let displayText: String
+    let searchQuery: String
 }
 
 struct WindowScan {
@@ -43,8 +48,8 @@ final class WindowScanner {
     private var activeBundle: String?
     private var generation: UInt64 = 0
     private var inFlight = false
-    private var rangeCache: [String: [NSRange]] = [:]
-    private var scoreCache: [String: Bool] = [:]
+    private var matchCache: [String: [SlopMatch]] = [:]
+    private var scoreCache: [String: PassageScorer.Result] = [:]
 
     private static let chromiumBundles: Set<String> = [
         "com.google.Chrome", "com.google.Chrome.canary", "com.brave.Browser", "com.microsoft.edgemac",
@@ -204,25 +209,45 @@ final class WindowScanner {
 
         for block in blocks {
             if Date() > deadline { break }
-            let ranges = cachedRanges(for: block.text)
-            if !ranges.isEmpty {
-                let ns = block.text as NSString
-                for range in ranges {
+            let matches = cachedMatches(for: block.text)
+            let passageResult = cachedPassageScore(for: block.text)
+            let passageScore: Int?
+            if case .scored(let s, true) = passageResult { passageScore = s } else { passageScore = nil }
+            let ns = block.text as NSString
+            var firstPhrase: String?
+
+            if !matches.isEmpty {
+                for match in matches {
                     if marks.count >= Self.maxMarks || Date() > deadline { break }
-                    let rects = measureRects(range: range, text: ns, segments: block.segments, clip: contentFrame)
+                    let rects = measureRects(range: match.range, text: ns, segments: block.segments, clip: contentFrame)
                     let unique = rects.filter { rect in
                         let key = "\(Int(rect.minX / 2)),\(Int(rect.minY / 2)),\(Int(rect.width / 4))"
                         return seenRectKeys.insert(key).inserted
                     }
                     if !unique.isEmpty {
-                        marks.append(ReadOnlyMark(phrase: ns.substring(with: range), rects: unique))
+                        let phrase = ns.substring(with: match.range)
+                        if firstPhrase == nil { firstPhrase = phrase }
+                        let certainty = phraseCertainty(
+                            category: match.category,
+                            blockClichéCount: matches.count,
+                            passageFlagged: passageScore != nil
+                        )
+                        marks.append(ReadOnlyMark(phrase: phrase, category: match.category, certainty: certainty, rects: unique))
                     }
                 }
             }
-            if block.frame.width >= 180, block.frame.height >= 36, cachedStrongSignal(for: block.text) {
+            if let score = passageScore, block.frame.width >= 180, block.frame.height >= 36 {
                 let clipped = block.frame.intersection(contentFrame)
                 if !clipped.isNull, clipped.height >= 30 {
-                    passages.append(PassageFlag(frame: clipped))
+                    let excerpt = openingExcerpt(of: block.text, maxWords: 7)
+                    let query = firstPhrase ?? excerpt
+                    let display = firstPhrase ?? "\(excerpt)…"
+                    passages.append(PassageFlag(
+                        frame: clipped,
+                        certainty: passageCertainty(score: score),
+                        displayText: display,
+                        searchQuery: query
+                    ))
                 }
             }
         }
@@ -334,20 +359,41 @@ final class WindowScanner {
         return merged
     }
 
-    private func cachedRanges(for text: String) -> [NSRange] {
-        if let hit = rangeCache[text] { return hit }
-        if rangeCache.count >= Self.maxCacheEntries { rangeCache.removeAll(keepingCapacity: true) }
-        let ranges = highlighter.ranges(in: text)
-        rangeCache[text] = ranges
-        return ranges
+    private func phraseCertainty(category: SlopCategory, blockClichéCount: Int, passageFlagged: Bool) -> Certainty {
+        let boosted = passageFlagged || blockClichéCount >= 3
+        switch category {
+        case .contrast, .signatureCue:
+            return .veryHigh
+        case .cliché:
+            return boosted ? .veryHigh : .high
+        case .learnedPair:
+            return boosted ? .high : .moderate
+        }
     }
 
-    private func cachedStrongSignal(for text: String) -> Bool {
+    private func passageCertainty(score: Int) -> Certainty {
+        if score >= 3000 { return .veryHigh }
+        if score >= 2000 { return .high }
+        return .moderate
+    }
+
+    private func openingExcerpt(of text: String, maxWords: Int) -> String {
+        text.split(whereSeparator: \.isWhitespace).prefix(maxWords).joined(separator: " ")
+    }
+
+    private func cachedMatches(for text: String) -> [SlopMatch] {
+        if let hit = matchCache[text] { return hit }
+        if matchCache.count >= Self.maxCacheEntries { matchCache.removeAll(keepingCapacity: true) }
+        let matches = highlighter.matches(in: text)
+        matchCache[text] = matches
+        return matches
+    }
+
+    private func cachedPassageScore(for text: String) -> PassageScorer.Result {
         if let hit = scoreCache[text] { return hit }
         if scoreCache.count >= Self.maxCacheEntries { scoreCache.removeAll(keepingCapacity: true) }
-        let strong: Bool
-        if case .scored(_, true) = scorer.score(text) { strong = true } else { strong = false }
-        scoreCache[text] = strong
-        return strong
+        let result = scorer.score(text)
+        scoreCache[text] = result
+        return result
     }
 }

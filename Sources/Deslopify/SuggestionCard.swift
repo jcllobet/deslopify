@@ -126,6 +126,7 @@ final class SuggestionCard: NSObject {
     private enum State {
         case hidden
         case preview(reading: Reading, mark: Mark?, anchor: CGRect)
+        case readOnly(pid: pid_t, category: String, certainty: Certainty, phrase: String, searchQuery: String, anchor: CGRect)
         case loading(target: RewriteTarget, anchor: CGRect, task: RewriteTask)
         case ready(target: RewriteTarget, suggestion: RewriteSuggestion, remainingSlop: Int, status: String?, anchor: CGRect)
         case failed(target: RewriteTarget, message: String, anchor: CGRect)
@@ -156,8 +157,18 @@ final class SuggestionCard: NSObject {
     var isPinned: Bool {
         switch state {
         case .loading, .ready, .failed: return true
-        case .hidden, .preview: return false
+        case .hidden, .preview, .readOnly: return false
         }
+    }
+
+    var isReadOnly: Bool {
+        if case .readOnly = state { return true }
+        return false
+    }
+
+    func matchesReadOnlyPid(_ pid: pid_t) -> Bool {
+        if case .readOnly(let activePid, _, _, _, _, _) = state { return activePid == pid }
+        return false
     }
 
     var frame: CGRect { panel.frame }
@@ -179,9 +190,19 @@ final class SuggestionCard: NSObject {
         render()
     }
 
+    func showReadOnly(pid: pid_t, category: String, certainty: Certainty, phrase: String, searchQuery: String, anchor: CGRect) {
+        if case .readOnly(let p, let c, let cert, let ph, _, let a) = state,
+           p == pid, c == category, cert == certainty, ph == phrase,
+           abs(a.minX - anchor.minX) < 4, abs(a.minY - anchor.minY) < 4 {
+            return
+        }
+        state = .readOnly(pid: pid, category: category, certainty: certainty, phrase: phrase, searchQuery: searchQuery, anchor: anchor)
+        render()
+    }
+
     func matchesElement(_ element: AXUIElement) -> Bool {
         switch state {
-        case .hidden: return false
+        case .hidden, .readOnly: return false
         case .preview(let r, _, _): return CFEqual(r.element, element)
         case .loading(let t, _, _), .ready(let t, _, _, _, _), .failed(let t, _, _):
             return CFEqual(t.reading.element, element)
@@ -314,6 +335,10 @@ final class SuggestionCard: NSObject {
             anchor = a
             width = reading.isEditable ? 332 : 272
             content = buildPreviewView(reading: reading, mark: mark)
+        case .readOnly(_, let category, let certainty, let phrase, let searchQuery, let a):
+            anchor = a
+            width = 336
+            content = buildReadOnlyView(category: category, certainty: certainty, phrase: phrase, searchQuery: searchQuery)
         case .loading(let target, let a, _):
             anchor = a
             width = 356
@@ -356,6 +381,42 @@ final class SuggestionCard: NSObject {
         if y < screenFrame.minY + 8 { y = anchor.maxY + 8 }
         if y + size.height > screenFrame.maxY - 8 { y = screenFrame.maxY - size.height - 8 }
         panel.setFrame(CGRect(origin: CGPoint(x: x, y: y), size: size), display: true)
+    }
+
+    private func buildReadOnlyView(category: String, certainty: Certainty, phrase: String, searchQuery: String) -> NSView {
+        let stack = verticalStack(spacing: 12)
+        let tagColor: NSColor = switch certainty {
+        case .veryHigh: accentColor.nsColor
+        case .high: accentColor.nsColor.withAlphaComponent(0.85)
+        case .moderate: Palette.secondaryText
+        }
+        let header = headerRow(title: category, badge: certainty.rawValue, badgeColor: tagColor, closable: true)
+        stack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        let chip = PhraseChipView(phrase: phrase, accent: accentColor.nsColor)
+        stack.addArrangedSubview(chip)
+        chip.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        let buttons = horizontalStack(spacing: 8)
+        buttons.addArrangedSubview(PillButton(title: "Search Google", style: .primary(accentColor)) { [weak self] in
+            self?.openSearch(base: "https://www.google.com/search?q=", query: searchQuery, suffix: "")
+        })
+        buttons.addArrangedSubview(PillButton(title: "Search on X", style: .ghost) { [weak self] in
+            self?.openSearch(base: "https://x.com/search?q=", query: searchQuery, suffix: "&f=live")
+        })
+        stack.addArrangedSubview(buttons)
+        return stack
+    }
+
+    private func openSearch(base: String, query: String, suffix: String) {
+        let quoted = "\"\(query)\""
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+#")
+        guard let encoded = quoted.addingPercentEncoding(withAllowedCharacters: allowed),
+              let url = URL(string: base + encoded + suffix) else { return }
+        hide()
+        NSWorkspace.shared.open(url)
     }
 
     private func buildPreviewView(reading: Reading, mark: Mark?) -> NSView {

@@ -32,6 +32,7 @@ final class Overlay {
     private let card = SuggestionCard()
 
     private var reading: Reading?
+    private var readOnlyScan: WindowScan?
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
     private var keyMonitor: Any?
@@ -57,9 +58,14 @@ final class Overlay {
     }
 
     func showReadOnly(_ scan: WindowScan?) {
+        self.readOnlyScan = scan
         guard let scan, !scan.marks.isEmpty || !scan.passages.isEmpty else {
             readOnlyWindow.orderOut(nil)
+            if card.isReadOnly { card.hide() }
             return
+        }
+        if card.isReadOnly, !card.matchesReadOnlyPid(scan.pid) {
+            card.hide()
         }
         let frame = ScreenSpace.appKit(scan.windowFrame)
         if readOnlyWindow.frame != frame { readOnlyWindow.setFrame(frame, display: false) }
@@ -70,6 +76,7 @@ final class Overlay {
         readOnlyWindow.orderFrontRegardless()
         if squiggleWindow.isVisible { squiggleWindow.orderFrontRegardless() }
         if badgeWindow.isVisible { badgeWindow.orderFrontRegardless() }
+        if !card.isPinned { hover() }
     }
 
     func show(_ reading: Reading?) {
@@ -77,14 +84,14 @@ final class Overlay {
         guard let reading, reading.phraseCount > 0 || isStrong(reading.passage) else {
             squiggleWindow.orderOut(nil)
             badgeWindow.orderOut(nil)
-            if card.isVisible {
+            if card.isVisible, !card.isReadOnly {
                 if let reading, card.isPinned, card.matchesElement(reading.element) { return }
                 card.hide()
             }
             return
         }
 
-        if card.isVisible, !card.matchesElement(reading.element) {
+        if card.isVisible, !card.isReadOnly, !card.matchesElement(reading.element) {
             card.hide()
         }
 
@@ -124,30 +131,71 @@ final class Overlay {
     private func openFromBadge() {
         guard let reading, reading.isEditable else { return }
         hideTimer?.invalidate()
+        hideTimer = nil
         card.showPreview(reading: reading, mark: reading.marks.first, anchor: badgeWindow.frame)
     }
 
     private func hover() {
         guard !card.isPinned else { return }
-        guard let reading else {
-            scheduleHide()
-            return
-        }
         let mouse = NSEvent.mouseLocation
         if card.isVisible, card.frame.insetBy(dx: -10, dy: -10).contains(mouse) {
             hideTimer?.invalidate()
+            hideTimer = nil
             return
         }
-        if !badgeWindow.ignoresMouseEvents, badgeWindow.frame.insetBy(dx: -4, dy: -4).contains(mouse) {
+        if !badgeWindow.ignoresMouseEvents, badgeWindow.isVisible, badgeWindow.frame.insetBy(dx: -4, dy: -4).contains(mouse) {
             hideTimer?.invalidate()
+            hideTimer = nil
             return
         }
-        for mark in reading.marks {
-            for rect in mark.rects {
-                let appRect = ScreenSpace.appKit(rect)
-                if appRect.insetBy(dx: -2, dy: -4).contains(mouse) {
+        if let reading {
+            for mark in reading.marks {
+                for rect in mark.rects {
+                    let appRect = ScreenSpace.appKit(rect)
+                    if appRect.insetBy(dx: -2, dy: -4).contains(mouse) {
+                        hideTimer?.invalidate()
+                        hideTimer = nil
+                        card.showPreview(reading: reading, mark: mark, anchor: appRect)
+                        return
+                    }
+                }
+            }
+        }
+        if let scan = readOnlyScan {
+            for mark in scan.marks {
+                for rect in mark.rects {
+                    let appRect = ScreenSpace.appKit(rect)
+                    if appRect.insetBy(dx: -2, dy: -4).contains(mouse) {
+                        hideTimer?.invalidate()
+                        hideTimer = nil
+                        card.showReadOnly(
+                            pid: scan.pid,
+                            category: mark.category.rawValue,
+                            certainty: mark.certainty,
+                            phrase: mark.phrase,
+                            searchQuery: mark.phrase,
+                            anchor: appRect
+                        )
+                        return
+                    }
+                }
+            }
+            let overlayFrame = readOnlyWindow.frame
+            for passage in scan.passages {
+                let local = ScreenSpace.appKit(passage.frame).offsetBy(dx: -overlayFrame.origin.x, dy: -overlayFrame.origin.y)
+                let pillLocal = ReadOnlyOverlayView.aiPillRect(at: CGPoint(x: local.maxX, y: local.maxY), in: readOnlyView.bounds)
+                let pillScreen = pillLocal.offsetBy(dx: overlayFrame.origin.x, dy: overlayFrame.origin.y)
+                if pillScreen.insetBy(dx: -4, dy: -4).contains(mouse) {
                     hideTimer?.invalidate()
-                    card.showPreview(reading: reading, mark: mark, anchor: appRect)
+                    hideTimer = nil
+                    card.showReadOnly(
+                        pid: scan.pid,
+                        category: "AI-style passage",
+                        certainty: passage.certainty,
+                        phrase: passage.displayText,
+                        searchQuery: passage.searchQuery,
+                        anchor: pillScreen
+                    )
                     return
                 }
             }
@@ -248,19 +296,28 @@ final class ReadOnlyOverlayView: NSView {
     }
 
     private func drawAIPill(at topRight: CGPoint) {
+        let pill = Self.aiPillRect(at: topRight, in: bounds)
+        color.withAlphaComponent(0.92).setFill()
+        NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
         let label = "DeSl · AI" as NSString
+        let attrs = Self.aiPillAttributes
+        let textSize = label.size(withAttributes: attrs)
+        label.draw(at: CGPoint(x: pill.minX + 5, y: pill.minY + (pill.height - textSize.height) / 2), withAttributes: attrs)
+    }
+
+    private static var aiPillAttributes: [NSAttributedString.Key: Any] {
         let font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
         let rounded = font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 9.5) } ?? font
-        let attrs: [NSAttributedString.Key: Any] = [.font: rounded, .foregroundColor: NSColor.white]
-        let textSize = label.size(withAttributes: attrs)
+        return [.font: rounded, .foregroundColor: NSColor.white]
+    }
+
+    static func aiPillRect(at topRight: CGPoint, in bounds: CGRect) -> CGRect {
+        let textSize = ("DeSl · AI" as NSString).size(withAttributes: aiPillAttributes)
         let width = ceil(textSize.width) + 10
         let height: CGFloat = 16
         let x = min(bounds.maxX - width - 4, max(4, topRight.x - width))
         let y = min(bounds.maxY - height - 2, max(2, topRight.y - height))
-        let pill = CGRect(x: x, y: y, width: width, height: height)
-        color.withAlphaComponent(0.92).setFill()
-        NSBezierPath(roundedRect: pill, xRadius: height / 2, yRadius: height / 2).fill()
-        label.draw(at: CGPoint(x: pill.minX + 5, y: pill.minY + (height - textSize.height) / 2), withAttributes: attrs)
+        return CGRect(x: x, y: y, width: width, height: height)
     }
 }
 
