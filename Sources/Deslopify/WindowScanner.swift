@@ -48,6 +48,16 @@ final class WindowScanner {
         }
     }
     var excludedFrame: CGRect?
+    var skipChromium = false {
+        didSet {
+            if skipChromium, let bundle = activeBundle, Self.chromiumBundles.contains(bundle) {
+                generation &+= 1
+                DispatchQueue.main.async { self.onScan(nil) }
+            } else if !skipChromium {
+                scheduleScan(delay: 0.04)
+            }
+        }
+    }
 
     private let queue = DispatchQueue(label: "com.jcllobet.deslopify.windowscan", qos: .userInitiated)
     private let highlighter = Highlighter.standard
@@ -173,6 +183,10 @@ final class WindowScanner {
 
     func triggerScan() {
         guard enabled, activePid != 0, !inFlight, !isInMotion else { return }
+        if skipChromium, let bundle = activeBundle, Self.chromiumBundles.contains(bundle) {
+            onScan(nil)
+            return
+        }
         inFlight = true
         let pid = activePid
         let bundle = activeBundle

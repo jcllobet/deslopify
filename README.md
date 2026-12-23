@@ -19,6 +19,20 @@ On first launch, macOS asks for Accessibility access. Turn on **Deslopify** in S
 
 The menu bar item (**DeSl**) turns underlining on and off, toggles **Scan reading view (X, Slack, web)** for read-only highlighting in any app, lets you pick the **Highlight color** (Orange default, Red, Amber, Purple, Blue) and **Rewrite model** (Claude Sonnet default, Haiku, Opus), shows the counts for the focused field and reading view, and has **Open at login**.
 
+## Chrome extension (optional, 120fps native browser highlighting)
+
+For zero-lag scrolling on X, LinkedIn, Gmail, and web articles, load the companion Manifest V3 extension:
+
+1. Build the data bundle (already included in the repo): `python3 scripts/build-extension.py`
+2. Open `chrome://extensions` in Google Chrome and enable **Developer mode**.
+3. Click **Load unpacked** and select `chrome-extension/`.
+4. *(Optional)* To test local `file://` pages, open **Details** on Deslopify and turn on **Allow access to file URLs**.
+
+When the Chrome extension is enabled, it heartbeats the running macOS app on `127.0.0.1:47821`:
+- `Deslopify.app` automatically pauses its Accessibility overlay in Chrome so there is no double-highlighting, while continuing to cover Slack desktop and all native Mac apps.
+- Turning the extension off in the Chrome toolbar immediately hands Chrome back to `Deslopify.app`.
+- Editable Chrome fields (`<textarea>` and `contenteditable`) call `Deslopify.app` over loopback for Humanizer rewrites via your local Claude Code CLI and replace text natively in the DOM.
+
 ## CLI
 
 ```sh

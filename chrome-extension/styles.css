@@ -1,0 +1,12 @@
+::highlight(deslop-phrase) {
+  background-color: var(--deslop-wash, rgba(242, 116, 5, 0.16));
+  text-decoration: underline wavy var(--deslop-accent, #f27405);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+}
+
+::highlight(deslop-editable) {
+  text-decoration: underline wavy var(--deslop-accent, #f27405);
+  text-decoration-thickness: 1.6px;
+  text-underline-offset: 2px;
+}

@@ -10,10 +10,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private let tracker = FocusTracker()
     private let scanner = WindowScanner()
+    private let bridge = LocalBridge()
     private var overlay: Overlay?
     private var status: NSStatusItem!
     private var latest: Reading?
     private var latestScan: WindowScan?
+    private var chromeExtensionActive = false
     private var lastLog = ""
     private let logging = CommandLine.arguments.contains("--log")
 
@@ -101,6 +103,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.logScan(scan)
         }
         scanner.enabled = tracker.enabled && scanReadingView
+        bridge.modelProvider = { [weak self] in self?.rewriteModel ?? .sonnet }
+        bridge.onExtensionStateChanged = { [weak self] active in
+            guard let self else { return }
+            self.chromeExtensionActive = active
+            self.tracker.skipChromium = active
+            self.scanner.skipChromium = active
+        }
+        bridge.start()
         tracker.start()
         scanner.start()
     }
@@ -153,6 +163,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 scan.passages.isEmpty ? nil : "\(scan.passages.count) AI-style passage\(scan.passages.count == 1 ? "" : "s")",
             ].compactMap { $0 }.joined(separator: ", ")
             menu.addItem(withTitle: "Reading view: \(parts)", action: nil, keyEquivalent: "")
+        }
+        if chromeExtensionActive {
+            menu.addItem(withTitle: "Chrome: handled by extension", action: nil, keyEquivalent: "")
         }
         menu.addItem(.separator())
 

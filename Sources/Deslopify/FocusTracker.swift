@@ -27,6 +27,7 @@ final class FocusTracker {
     var onReading: (Reading?) -> Void = { _ in }
     var onWindowMoved: () -> Void = {}
     var enabled = true { didSet { refresh() } }
+    var skipChromium = false { didSet { refresh() } }
     var pausedForMotion = false {
         didSet {
             if pausedForMotion {
@@ -104,6 +105,11 @@ final class FocusTracker {
     }
 
     private func read() -> Reading? {
+        if skipChromium,
+           let bundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+           FocusTracker.chromiumBundles.contains(bundle) {
+            return nil
+        }
         guard let element = AXUIElement.systemWide.element(kAXFocusedUIElementAttribute),
               element.pid != getpid(),
               let role = element.string(kAXRoleAttribute),

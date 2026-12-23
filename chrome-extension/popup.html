@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --muted-bg: #f5f6f8;
+      --border: rgba(0, 0, 0, 0.09);
+      --text: #1c1f24;
+      --muted: #6b7280;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #1e2024;
+        --muted-bg: #282b31;
+        --border: rgba(255, 255, 255, 0.12);
+        --text: #f2f4f7;
+        --muted: #9ca3af;
+      }
+    }
+    body {
+      margin: 0;
+      width: 268px;
+      padding: 14px 16px;
+      background: var(--bg);
+      color: var(--text);
+      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin-bottom: 12px;
+    }
+    .logo {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: linear-gradient(180deg, #fb8c24 0%, #dc6206 100%);
+      color: #fff;
+      font: 700 14px/24px -apple-system, BlinkMacSystemFont, "SF Pro Rounded", system-ui, sans-serif;
+      text-align: center;
+      flex-shrink: 0;
+    }
+    .title { font-weight: 600; font-size: 14px; }
+    .toggle { margin-left: auto; cursor: pointer; }
+    .stats {
+      background: var(--muted-bg);
+      border-radius: 8px;
+      padding: 9px 11px;
+      margin-bottom: 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .stats strong { color: var(--text); }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .label { font-size: 12px; color: var(--muted); }
+    .swatches { display: flex; gap: 7px; }
+    .swatch {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+      padding: 0;
+    }
+    .swatch.active {
+      box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--text);
+    }
+    .bridge {
+      font-size: 11px;
+      color: var(--muted);
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #9ca3af;
+      flex-shrink: 0;
+    }
+    .dot.on { background: #16a34a; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="logo" id="logo">D</div>
+    <span class="title">Deslopify</span>
+    <input type="checkbox" class="toggle" id="enabled" />
+  </div>
+  <div class="stats" id="stats">Scanning page…</div>
+  <div class="row">
+    <span class="label">Highlight</span>
+    <div class="swatches" id="swatches"></div>
+  </div>
+  <div class="bridge">
+    <span class="dot" id="bridgeDot"></span>
+    <span id="bridgeLabel">Checking Mac app…</span>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
