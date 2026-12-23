@@ -66,7 +66,7 @@ enum Palette {
 }
 
 enum BrandLogo {
-    /// Draws the circular orange `DeSl` emblem inside `rect`.
+    /// Draws the circular orange `D` emblem inside `rect`.
     static func drawEmblem(in rect: CGRect, color: NSColor, squircle: Bool = false) {
         let path = squircle
             ? NSBezierPath(roundedRect: rect, xRadius: rect.width * 0.225, yRadius: rect.height * 0.225)
@@ -80,33 +80,32 @@ enum BrandLogo {
             path.fill()
         }
 
-        let fontSize = rect.height * (squircle ? 0.33 : 0.34)
-        let baseFont = NSFont.systemFont(ofSize: fontSize, weight: .heavy)
+        let fontSize = rect.height * (squircle ? 0.52 : 0.60)
+        let baseFont = NSFont.systemFont(ofSize: fontSize, weight: .bold)
         let rounded = baseFont.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: fontSize) } ?? baseFont
         let attributes: [NSAttributedString.Key: Any] = [
             .font: rounded,
             .foregroundColor: NSColor.white,
-            .kern: -fontSize * 0.04,
         ]
-        let label = "DeSl" as NSString
+        let label = "D" as NSString
         let size = label.size(withAttributes: attributes)
-        let yOffset = squircle ? rect.height * 0.04 : 0
+        let yOffset = squircle ? rect.height * 0.08 : -rect.height * 0.01
         let textOrigin = CGPoint(
-            x: rect.midX - size.width / 2,
+            x: rect.midX - size.width / 2 + rect.width * 0.02,
             y: rect.midY - size.height / 2 + yOffset
         )
         label.draw(at: textOrigin, withAttributes: attributes)
 
         if squircle {
             let wave = NSBezierPath()
-            wave.lineWidth = max(1.5, rect.height * 0.032)
+            wave.lineWidth = max(1.5, rect.height * 0.036)
             wave.lineCapStyle = .round
             NSColor.white.withAlphaComponent(0.92).setStroke()
-            let startX = rect.minX + rect.width * 0.23
-            let endX = rect.maxX - rect.width * 0.23
-            let baseY = rect.minY + rect.height * 0.25
+            let startX = rect.minX + rect.width * 0.26
+            let endX = rect.maxX - rect.width * 0.26
+            let baseY = rect.minY + rect.height * 0.21
             let amplitude = rect.height * 0.028
-            let period = (endX - startX) / 3.0
+            let period = (endX - startX) / 2.5
             wave.move(to: CGPoint(x: startX, y: baseY))
             var x = startX
             var up = true
@@ -125,27 +124,26 @@ enum BrandLogo {
         }
     }
 
-    /// Template menu bar icon with crisp `DeSl` pill outline so it blends natively with macOS menu bar items.
+    /// Minimal template menu bar icon: crisp circular `D` mark.
     static func menuBarImage() -> NSImage {
-        let size = NSSize(width: 34, height: 18)
+        let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { bounds in
-            let pill = bounds.insetBy(dx: 0.75, dy: 1.5)
-            let path = NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5)
-            path.lineWidth = 1.25
+            let circle = bounds.insetBy(dx: 1.25, dy: 1.25)
+            let path = NSBezierPath(ovalIn: circle)
+            path.lineWidth = 1.4
             NSColor.black.setStroke()
             path.stroke()
 
-            let font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
-            let rounded = font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 9.5) } ?? font
+            let font = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+            let rounded = font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 10.5) } ?? font
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: rounded,
                 .foregroundColor: NSColor.black,
-                .kern: -0.3,
             ]
-            let text = "DeSl" as NSString
+            let text = "D" as NSString
             let textSize = text.size(withAttributes: attrs)
             text.draw(
-                at: CGPoint(x: bounds.midX - textSize.width / 2, y: bounds.midY - textSize.height / 2 + 0.25),
+                at: CGPoint(x: bounds.midX - textSize.width / 2 + 0.3, y: bounds.midY - textSize.height / 2 + 0.1),
                 withAttributes: attrs
             )
             return true

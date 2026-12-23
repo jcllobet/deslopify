@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = BrandLogo.menuBarImage()
-        status.button?.toolTip = "Deslopify (DeSl)"
+        status.button?.toolTip = "Deslopify"
         let menu = NSMenu()
         menu.delegate = self
         status.menu = menu

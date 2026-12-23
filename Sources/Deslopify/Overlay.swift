@@ -110,17 +110,20 @@ final class Overlay {
     private func updateBadge(reading: Reading, overlayFrame: CGRect) {
         let strong = isStrong(reading.passage)
         let count = reading.phraseCount
-        let label = !strong ? "\(count)" : count > 0 ? "\(count) · AI" : "AI"
+        let label = count > 0 ? "\(count)" : (strong ? "!" : "")
         badgeView.label = label
         badgeView.color = color.nsColor
         badgeView.clickable = reading.isEditable
         let size = badgeView.preferredSize
-        let badgeFrame = CGRect(
-            x: overlayFrame.maxX - size.width - 8,
-            y: overlayFrame.minY + 8,
-            width: size.width,
-            height: size.height
-        )
+        let screenRight = NSScreen.screens.first(where: { $0.frame.intersects(overlayFrame) })?.visibleFrame.maxX ?? overlayFrame.maxX
+        let outsideX = overlayFrame.maxX + 8
+        let x = (overlayFrame.height < 48 && outsideX + size.width <= screenRight - 6)
+            ? outsideX
+            : overlayFrame.maxX - size.width - 10
+        let y = overlayFrame.height < 48
+            ? overlayFrame.midY - size.height / 2
+            : overlayFrame.minY + 10
+        let badgeFrame = CGRect(x: x, y: y, width: size.width, height: size.height)
         badgeWindow.ignoresMouseEvents = !reading.isEditable
         if badgeWindow.frame != badgeFrame { badgeWindow.setFrame(badgeFrame, display: false) }
         badgeView.needsDisplay = true
@@ -183,9 +186,9 @@ final class Overlay {
             let overlayFrame = readOnlyWindow.frame
             for passage in scan.passages {
                 let local = ScreenSpace.appKit(passage.frame).offsetBy(dx: -overlayFrame.origin.x, dy: -overlayFrame.origin.y)
-                let pillLocal = ReadOnlyOverlayView.aiPillRect(at: CGPoint(x: local.maxX, y: local.maxY), in: readOnlyView.bounds)
-                let pillScreen = pillLocal.offsetBy(dx: overlayFrame.origin.x, dy: overlayFrame.origin.y)
-                if pillScreen.insetBy(dx: -4, dy: -4).contains(mouse) {
+                let orbLocal = ReadOnlyOverlayView.aiOrbRect(for: local, in: readOnlyView.bounds)
+                let orbScreen = orbLocal.offsetBy(dx: overlayFrame.origin.x, dy: overlayFrame.origin.y)
+                if orbScreen.insetBy(dx: -4, dy: -4).contains(mouse) {
                     hideTimer?.invalidate()
                     hideTimer = nil
                     card.showReadOnly(
@@ -194,7 +197,7 @@ final class Overlay {
                         certainty: passage.certainty,
                         phrase: passage.displayText,
                         searchQuery: passage.searchQuery,
-                        anchor: pillScreen
+                        anchor: orbScreen
                     )
                     return
                 }
@@ -275,12 +278,12 @@ final class ReadOnlyOverlayView: NSView {
         for passage in scan.passages {
             let local = ScreenSpace.appKit(passage.frame).offsetBy(dx: -origin.x, dy: -origin.y)
             let bar = NSBezierPath(
-                roundedRect: CGRect(x: max(2, local.minX - 7), y: local.minY, width: 2.5, height: local.height),
-                xRadius: 1.25, yRadius: 1.25
+                roundedRect: CGRect(x: max(2, local.minX - 10), y: local.minY, width: 2, height: local.height),
+                xRadius: 1, yRadius: 1
             )
-            color.withAlphaComponent(0.75).setFill()
+            color.withAlphaComponent(0.55).setFill()
             bar.fill()
-            drawAIPill(at: CGPoint(x: local.maxX, y: local.maxY))
+            drawAIOrb(for: local)
         }
 
         for mark in scan.marks {
@@ -295,29 +298,30 @@ final class ReadOnlyOverlayView: NSView {
         }
     }
 
-    private func drawAIPill(at topRight: CGPoint) {
-        let pill = Self.aiPillRect(at: topRight, in: bounds)
-        color.withAlphaComponent(0.92).setFill()
-        NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
-        let label = "DeSl · AI" as NSString
-        let attrs = Self.aiPillAttributes
-        let textSize = label.size(withAttributes: attrs)
-        label.draw(at: CGPoint(x: pill.minX + 5, y: pill.minY + (pill.height - textSize.height) / 2), withAttributes: attrs)
+    private func drawAIOrb(for local: CGRect) {
+        let orb = Self.aiOrbRect(for: local, in: bounds)
+        let ring = NSBezierPath(ovalIn: orb.insetBy(dx: -1.5, dy: -1.5))
+        Palette.cardBackground.withAlphaComponent(0.92).setFill()
+        ring.fill()
+        Palette.cardBorder.setStroke()
+        ring.lineWidth = 0.75
+        ring.stroke()
+        BrandLogo.drawEmblem(in: orb, color: color, squircle: false)
     }
 
-    private static var aiPillAttributes: [NSAttributedString.Key: Any] {
-        let font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
-        let rounded = font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 9.5) } ?? font
-        return [.font: rounded, .foregroundColor: NSColor.white]
-    }
-
-    static func aiPillRect(at topRight: CGPoint, in bounds: CGRect) -> CGRect {
-        let textSize = ("DeSl · AI" as NSString).size(withAttributes: aiPillAttributes)
-        let width = ceil(textSize.width) + 10
-        let height: CGFloat = 16
-        let x = min(bounds.maxX - width - 4, max(4, topRight.x - width))
-        let y = min(bounds.maxY - height - 2, max(2, topRight.y - height))
-        return CGRect(x: x, y: y, width: width, height: height)
+    /// Places the quiet `D` orb in the right side margin outside the text (Grammarly-style),
+    /// tucking neatly into the bottom-right only if the window has no right margin.
+    static func aiOrbRect(for local: CGRect, in bounds: CGRect) -> CGRect {
+        let diameter: CGFloat = 18
+        let outsideX = local.maxX + 12
+        let x: CGFloat
+        if outsideX + diameter <= bounds.maxX - 8 {
+            x = outsideX
+        } else {
+            x = min(bounds.maxX - diameter - 8, max(8, local.maxX - diameter))
+        }
+        let y = min(bounds.maxY - diameter - 4, max(4, local.minY + 2))
+        return CGRect(x: x, y: y, width: diameter, height: diameter)
     }
 }
 
