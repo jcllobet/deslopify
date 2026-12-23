@@ -15,7 +15,7 @@ if rewriteMode {
     let ranges = Highlighter.standard.ranges(in: trimmed)
     let phrases = ranges.map { ns.substring(with: $0) }
     let semaphore = DispatchSemaphore(value: 0)
-    final class Box: @unchecked Sendable { var value: Result<String, HumanizerError>? }
+    final class Box: @unchecked Sendable { var value: Result<RewriteSuggestion, HumanizerError>? }
     let box = Box()
     Humanizer.standard.rewrite(text: trimmed, scope: .paragraph, flaggedPhrases: phrases) { result in
         box.value = result
@@ -23,8 +23,8 @@ if rewriteMode {
     }
     semaphore.wait()
     switch box.value! {
-    case .success(let rewritten):
-        print(rewritten)
+    case .success(let suggestion):
+        print(suggestion.text)
         exit(0)
     case .failure(let error):
         FileHandle.standardError.write("\(error.localizedDescription)\n".data(using: .utf8)!)

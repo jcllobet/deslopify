@@ -127,7 +127,7 @@ final class SuggestionCard: NSObject {
         case hidden
         case preview(reading: Reading, mark: Mark?, anchor: CGRect)
         case loading(target: RewriteTarget, anchor: CGRect, task: RewriteTask)
-        case ready(target: RewriteTarget, suggestion: String, remainingSlop: Int, status: String?, anchor: CGRect)
+        case ready(target: RewriteTarget, suggestion: RewriteSuggestion, remainingSlop: Int, status: String?, anchor: CGRect)
         case failed(target: RewriteTarget, message: String, anchor: CGRect)
     }
 
@@ -252,7 +252,7 @@ final class SuggestionCard: NSObject {
                   activeTarget.original == original, activeTarget.range == range else { return }
             switch result {
             case .success(let suggestion):
-                let remaining = Highlighter.standard.ranges(in: suggestion).count
+                let remaining = Highlighter.standard.ranges(in: suggestion.text).count
                 self.state = .ready(target: activeTarget, suggestion: suggestion, remainingSlop: remaining, status: nil, anchor: activeAnchor)
                 self.render()
             case .failure(.cancelled):
@@ -277,13 +277,13 @@ final class SuggestionCard: NSObject {
 
     private func applyReplacement() {
         guard case .ready(let target, let suggestion, let remaining, _, let anchor) = state else { return }
-        switch target.reading.element.replace(range: target.range, expectedOriginal: target.original, with: suggestion) {
+        switch target.reading.element.replace(range: target.range, expectedOriginal: target.original, with: suggestion.text) {
         case .replaced:
             hide()
             onApplied()
         case .staleText:
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(suggestion, forType: .string)
+            NSPasteboard.general.setString(suggestion.text, forType: .string)
             state = .ready(target: target, suggestion: suggestion, remainingSlop: remaining, status: "Original text changed — copied to clipboard.", anchor: anchor)
             render()
         case .copiedFallback:
@@ -295,7 +295,7 @@ final class SuggestionCard: NSObject {
     private func copySuggestion() {
         guard case .ready(let target, let suggestion, let remaining, _, let anchor) = state else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(suggestion, forType: .string)
+        NSPasteboard.general.setString(suggestion.text, forType: .string)
         state = .ready(target: target, suggestion: suggestion, remainingSlop: remaining, status: "Copied to clipboard.", anchor: anchor)
         render()
     }
@@ -427,15 +427,19 @@ final class SuggestionCard: NSObject {
         return stack
     }
 
-    private func buildReadyView(target: RewriteTarget, suggestion: String, remaining: Int, status: String?) -> NSView {
-        let stack = verticalStack(spacing: 12)
+    private func buildReadyView(target: RewriteTarget, suggestion: RewriteSuggestion, remaining: Int, status: String?) -> NSView {
+        let stack = verticalStack(spacing: 10)
         let badgeText = remaining == 0 ? "Clean" : "\(remaining) cue\(remaining == 1 ? "" : "s") left"
         let badgeColor = remaining == 0 ? Palette.cleanGreen : accentColor.nsColor
         let header = headerRow(title: "Suggested \(target.scope.rawValue)", badge: badgeText, badgeColor: badgeColor, closable: true)
         stack.addArrangedSubview(header)
         header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        let box = suggestionBox(suggestion, barColor: badgeColor, width: 372, maxHeight: 190)
+        if let reason = suggestion.reason {
+            stack.addArrangedSubview(wrappingLabel(reason, size: 12, weight: .regular, color: Palette.secondaryText))
+        }
+
+        let box = suggestionBox(suggestion.text, barColor: badgeColor, width: 372, maxHeight: 190)
         stack.addArrangedSubview(box)
         box.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 

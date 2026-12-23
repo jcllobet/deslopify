@@ -19,6 +19,16 @@ public enum ClaudeModel: String, CaseIterable, Sendable {
     }
 }
 
+public struct RewriteSuggestion: Equatable, Sendable {
+    public let text: String
+    public let reason: String?
+
+    public init(text: String, reason: String? = nil) {
+        self.text = text
+        self.reason = reason
+    }
+}
+
 public enum HumanizerError: LocalizedError, Sendable {
     case claudeNotFound
     case emptyOutput
@@ -110,11 +120,11 @@ public struct Humanizer: Sendable {
         surroundingContext: String? = nil,
         model: ClaudeModel = .sonnet,
         deliverOn queue: DispatchQueue? = nil,
-        completion: @escaping (Result<String, HumanizerError>) -> Void
+        completion: @escaping (Result<RewriteSuggestion, HumanizerError>) -> Void
     ) -> RewriteTask {
         let task = RewriteTask()
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = self.runSync(
+            let result = self.runWithVerification(
                 text: text,
                 scope: scope,
                 flaggedPhrases: flaggedPhrases,
@@ -131,25 +141,72 @@ public struct Humanizer: Sendable {
         return task
     }
 
-    private func runSync(
+    /// Runs up to two passes: if the first rewrite leaves slop phrases behind or echoes the input
+    /// unchanged, automatically runs one targeted cleanup pass.
+    private func runWithVerification(
         text: String,
         scope: RewriteScope,
         flaggedPhrases: [String],
         surroundingContext: String?,
         model: ClaudeModel,
         task: RewriteTask
-    ) -> Result<String, HumanizerError> {
+    ) -> Result<RewriteSuggestion, HumanizerError> {
+        let firstPrompt = buildPrompt(
+            text: text,
+            scope: scope,
+            flaggedPhrases: flaggedPhrases,
+            surroundingContext: surroundingContext,
+            previousAttempt: nil,
+            remainingIssues: []
+        )
+        let first = runOnce(prompt: firstPrompt, scope: scope, model: model, task: task)
+        guard case .success(let suggestion) = first else { return first }
+
+        let unchanged = normalize(suggestion.text) == normalize(text)
+        let remaining = detectedPhrases(in: suggestion.text)
+        if !unchanged && remaining.isEmpty {
+            return .success(suggestion)
+        }
+
+        let retryPrompt = buildPrompt(
+            text: text,
+            scope: scope,
+            flaggedPhrases: flaggedPhrases,
+            surroundingContext: surroundingContext,
+            previousAttempt: suggestion.text,
+            remainingIssues: remaining
+        )
+        let second = runOnce(prompt: retryPrompt, scope: scope, model: model, task: task)
+        if case .success(let refined) = second {
+            return .success(refined)
+        }
+        return .success(suggestion)
+    }
+
+    private func runOnce(
+        prompt: String,
+        scope: RewriteScope,
+        model: ClaudeModel,
+        task: RewriteTask
+    ) -> Result<RewriteSuggestion, HumanizerError> {
         guard let claudePath = Humanizer.locateClaude() else { return .failure(.claudeNotFound) }
         guard !task.cancelled else { return .failure(.cancelled) }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: claudePath)
         let extraInstruction = """
-        You are acting as an inline writing assistant inside a macOS text editor.
-        Rewrite ONLY the text inside <draft> using the Humanizer rules above.
-        Propose a cleaner, more natural structure that eliminates the flagged AI clichés while preserving the writer's exact meaning, intent, tone, and facts.
-        Drop empty filler openers such as "I hope this email finds you well" or "I hope you're doing well" instead of swapping in another stock greeting.
-        Output ONLY the rewritten \(scope.rawValue) as plain text: no preamble, no explanation, no bullet list, no surrounding quotation marks, no markdown code fences, and no XML tags.
+        You are acting as a Grammarly-style inline de-slopify assistant inside a macOS app.
+        Apply the Humanizer rules above to restructure and rewrite ONLY the text inside <draft>.
+
+        Strict rules:
+        - Restructure clunky or formulaic sentences so they sound like a sharp, direct human wrote them.
+        - Cut throat-clearing openers ("In today's fast-paced world", "Here's the thing", "I hope this email finds you well"), not-X-but-Y contrasts, hype buzzwords ("game-changer", "cutting-edge", "pivotal", "seamless", "leverage", "unlock the full potential", "unwavering"), and mic-drop closers ("Let that sink in.", "Read that again.").
+        - Never replace one stock cliché with another stock cliché (for example, do not replace "I hope this email finds you well" with "I hope you're doing well" — drop the empty filler completely).
+        - Keep every real fact, name, date, number, request, and core intent intact.
+        - NEVER refuse, NEVER ask follow-up questions, NEVER add commentary outside the tags, and NEVER return the draft unchanged. Even if the draft is mostly filler or a short test sentence, distill it into the cleanest plain-English statement of its literal point.
+        - Respond in this exact format and nothing else:
+          <reason>3 to 8 words naming what you improved</reason>
+          <rewrite>the rewritten \(scope.rawValue) as plain text</rewrite>
         """
         process.arguments = [
             "-p",
@@ -177,7 +234,6 @@ public struct Humanizer: Sendable {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
-        let prompt = buildPrompt(text: text, scope: scope, flaggedPhrases: flaggedPhrases, surroundingContext: surroundingContext)
         guard task.attach(process) else { return .failure(.cancelled) }
         do {
             try process.run()
@@ -201,35 +257,75 @@ public struct Humanizer: Sendable {
             return .failure(.failed(err.isEmpty ? (out.isEmpty ? "exit \(process.terminationStatus)" : out) : err))
         }
 
-        let cleaned = cleanOutput(String(decoding: outData, as: UTF8.self))
-        return cleaned.isEmpty ? .failure(.emptyOutput) : .success(cleaned)
+        guard let parsed = parseResponse(String(decoding: outData, as: UTF8.self)) else {
+            return .failure(.emptyOutput)
+        }
+        return .success(parsed)
     }
 
-    private func buildPrompt(text: String, scope: RewriteScope, flaggedPhrases: [String], surroundingContext: String?) -> String {
+    private func buildPrompt(
+        text: String,
+        scope: RewriteScope,
+        flaggedPhrases: [String],
+        surroundingContext: String?,
+        previousAttempt: String?,
+        remainingIssues: [String]
+    ) -> String {
         var parts: [String] = []
-        parts.append("Rewrite the \(scope.rawValue) inside <draft> so it reads naturally and drops AI slop.")
+        parts.append("Rewrite the \(scope.rawValue) inside <draft> with cleaner, more natural human structure.")
         let uniquePhrases = Array(Set(flaggedPhrases)).sorted()
         if !uniquePhrases.isEmpty {
-            parts.append("Flagged phrases to rework or remove: " + uniquePhrases.map { "\"\($0)\"" }.joined(separator: ", "))
+            parts.append("Flagged AI clichés to eliminate: " + uniquePhrases.map { "\"\($0)\"" }.joined(separator: ", "))
         }
         if let context = surroundingContext, context != text, !context.isEmpty {
-            parts.append("Surrounding paragraph for tone and flow only (do not include it in your output):\n<context>\n\(context)\n</context>")
+            parts.append("Surrounding paragraph for tone and continuity only (do not include it in <rewrite>):\n<context>\n\(context)\n</context>")
+        }
+        if let previousAttempt {
+            var feedback = "Your previous attempt was: \"\(previousAttempt)\"."
+            if !remainingIssues.isEmpty {
+                feedback += " It still contained flagged slop: " + remainingIssues.map { "\"\($0)\"" }.joined(separator: ", ") + "."
+            } else {
+                feedback += " It did not improve or change the original draft."
+            }
+            feedback += " Try again with simpler, direct phrasing and zero clichés."
+            parts.append(feedback)
         }
         parts.append("<draft>\n\(text)\n</draft>")
         return parts.joined(separator: "\n\n")
     }
 
-    private func cleanOutput(_ raw: String) -> String {
-        var result = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if result.hasPrefix("```") {
-            let lines = result.split(separator: "\n", omittingEmptySubsequences: false)
+    private func parseResponse(_ raw: String) -> RewriteSuggestion? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reason = extractTag("reason", from: trimmed)
+        if let tagged = extractTag("rewrite", from: trimmed), !tagged.isEmpty {
+            return RewriteSuggestion(text: tagged, reason: reason)
+        }
+        var fallback = trimmed
+        if fallback.hasPrefix("```") {
+            let lines = fallback.split(separator: "\n", omittingEmptySubsequences: false)
             if lines.count >= 2, lines.last?.trimmingCharacters(in: .whitespaces) == "```" {
-                result = lines.dropFirst().dropLast().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                fallback = lines.dropFirst().dropLast().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
-        if result.hasPrefix("<draft>") && result.hasSuffix("</draft>") {
-            result = String(result.dropFirst(7).dropLast(8)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return fallback.isEmpty ? nil : RewriteSuggestion(text: fallback, reason: reason)
+    }
+
+    private func extractTag(_ name: String, from text: String) -> String? {
+        let open = "<\(name)>"
+        let close = "</\(name)>"
+        guard let start = text.range(of: open), let end = text.range(of: close, range: start.upperBound..<text.endIndex) else {
+            return nil
         }
-        return result
+        let inner = text[start.upperBound..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        return inner.isEmpty ? nil : inner
+    }
+
+    private func detectedPhrases(in text: String) -> [String] {
+        let ns = text as NSString
+        return Highlighter.standard.ranges(in: text).map { ns.substring(with: $0) }
+    }
+
+    private func normalize(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
     }
 }
