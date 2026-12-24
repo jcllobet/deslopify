@@ -196,11 +196,16 @@ final class Overlay {
                         hideTimer?.invalidate()
                         hideTimer = nil
                         card.showReadOnly(
-                            pid: scan.pid,
-                            category: mark.category.rawValue,
-                            certainty: mark.certainty,
-                            phrase: mark.phrase,
-                            searchQuery: mark.phrase,
+                            SuggestionCard.ReadOnlyInfo(
+                                pid: scan.pid,
+                                category: mark.category.rawValue,
+                                certainty: mark.certainty,
+                                phrase: mark.phrase,
+                                searchQuery: mark.phrase,
+                                blockClichéCount: mark.blockClichéCount,
+                                passageScore: mark.passageScore,
+                                expanded: false
+                            ),
                             anchor: appRect
                         )
                         return
@@ -216,11 +221,16 @@ final class Overlay {
                     hideTimer?.invalidate()
                     hideTimer = nil
                     card.showReadOnly(
-                        pid: scan.pid,
-                        category: "AI-style passage",
-                        certainty: passage.certainty,
-                        phrase: passage.displayText,
-                        searchQuery: passage.searchQuery,
+                        SuggestionCard.ReadOnlyInfo(
+                            pid: scan.pid,
+                            category: "AI-style passage",
+                            certainty: passage.certainty,
+                            phrase: passage.displayText,
+                            searchQuery: passage.searchQuery,
+                            blockClichéCount: passage.blockClichéCount,
+                            passageScore: passage.passageScore,
+                            expanded: false
+                        ),
                         anchor: orbScreen
                     )
                     return

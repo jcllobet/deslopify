@@ -267,6 +267,21 @@
         flex-shrink: 0;
       }
       @keyframes deslop-spin { to { transform: rotate(360deg); } }
+      .why-box {
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: var(--surface-muted);
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--text);
+        margin-bottom: 11px;
+      }
+      .why-box .why-pat { font-weight: 600; margin-bottom: 3px; }
+      .why-box .why-desc { color: var(--muted); margin-bottom: 6px; }
+      .why-box .why-meta { font-size: 11px; color: var(--muted); }
+      .why-links { display: flex; gap: 10px; margin-top: 6px; font-size: 11px; }
+      .why-links a { color: var(--accent); text-decoration: none; font-weight: 500; }
+      .why-links a:hover { text-decoration: underline; }
       .status { margin-top: 8px; font-size: 11.5px; color: var(--muted); }
     `;
     overlayRoot.appendChild(style);
@@ -433,6 +448,8 @@
             phrase,
             category: m.category,
             certainty: detector.phraseCertainty(m.category, ms.length, passageStrong),
+            blockCount: ms.length,
+            passageScore: passageStrong ? pScore.score : null,
           });
         }
       }
@@ -444,6 +461,8 @@
           certainty: detector.passageCertainty(pScore.score),
           displayText: firstPhrase || `${words}…`,
           searchQuery: firstPhrase || words,
+          blockCount: ms.length,
+          passageScore: pScore.score,
         });
       }
     }
@@ -497,6 +516,9 @@
           certainty: p.certainty,
           phrase: p.displayText,
           searchQuery: p.searchQuery,
+          blockCount: p.blockCount,
+          passageScore: p.passageScore,
+          expanded: false,
           anchorRect: orb.getBoundingClientRect(),
         });
       });
@@ -612,12 +634,81 @@
     return str.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
-  function showReadOnlyCard({ category, certainty, phrase, searchQuery, anchorRect }) {
-    if (cardState?.kind === "readonly" && cardState.phrase === phrase && cardState.category === category) {
+  function trimForXSearch(phrase, category) {
+    const clean = phrase.replace(/^[\s"'“”‘’.,:;!?—-]+|[\s"'“”‘’.,:;!?—-]+$/g, "").trim();
+    const lower = clean.toLowerCase();
+    if (category === "Contrast cliché") {
+      if (lower.includes("comes into play")) return "comes into play";
+      if (lower.includes("not about")) return "it's not about";
+      if (lower.includes("not just")) return "it's not just";
+      if (lower.includes("you don't need more")) return "you don't need more";
+    }
+    const words = clean.split(/\s+/).filter(Boolean);
+    if (words.length <= 4) return words.join(" ");
+    const leadFiller = new Set(["in", "the", "a", "an", "of", "to", "for", "by", "with", "today's", "we'll", "this"]);
+    let start = 0;
+    while (start < words.length - 3 && leadFiller.has(words[start].toLowerCase())) start++;
+    return words.slice(start, start + 4).join(" ");
+  }
+
+  function ruleExplanation(category, phrase, blockCount, passageScore) {
+    const lower = phrase.toLowerCase();
+    let pattern = "Stock AI phrasing";
+    let desc = "Overrepresented phrase mined from paired human vs. AI writing corpora.";
+    if (category === "Contrast cliché") {
+      if (lower.includes("stop ") && lower.includes("start")) {
+        pattern = 'Negative parallelism ("Stop X, start Y")';
+      } else if (lower.includes("comes into play")) {
+        pattern = 'Formulaic pivot ("where X comes into play")';
+      } else {
+        pattern = 'Negative parallelism ("Not just X, it\'s Y")';
+      }
+      desc = "LLMs lean heavily on punchy binary contrasts to sound authoritative.";
+    } else if (category === "Signature cue") {
+      pattern = "Staged hook / mic-drop closer";
+      desc = "Dramatic opener or one-line closer heavily overrepresented in AI posts.";
+    } else if (category === "AI word pair") {
+      pattern = "High-odds AI word pair";
+      desc = "Adverb–verb or adjective–noun pairing flagged by Slop Sans' Naive Bayes scorer.";
+    } else if (category === "AI-style passage") {
+      pattern = "Character n-gram passage signal";
+      desc = "Overall phrasing rhythm tripped the EcoGPT DualDet-v3-9B distilled scorer.";
+    }
+    const metaParts = [];
+    if (blockCount > 0) metaParts.push(`${blockCount} cliché${blockCount === 1 ? "" : "s"} in this post`);
+    if (passageScore !== null && passageScore !== undefined) {
+      metaParts.push(`score ${passageScore.toLocaleString()} (cutoff 1,292)`);
+    }
+    metaParts.push("Style cue, not proof of authorship");
+    return { pattern, desc, meta: metaParts.join(" · ") };
+  }
+
+  function showReadOnlyCard({ category, certainty, phrase, searchQuery, blockCount = 0, passageScore = null, expanded = false, anchorRect }) {
+    if (!expanded && cardState?.kind === "readonly" && cardState.phrase === phrase && cardState.category === category) {
       return;
     }
-    cardState = { kind: "readonly", pinned: false, phrase, category, anchorRect };
+    cardState = { kind: "readonly", pinned: expanded, phrase, category, anchorRect };
     const tagClass = certainty === "Moderate" ? "tag muted" : "tag";
+    const xQuery = trimForXSearch(searchQuery, category);
+    let whyHTML = "";
+    if (expanded) {
+      const info = ruleExplanation(category, phrase, blockCount, passageScore);
+      whyHTML = `
+        <div class="why-box">
+          <div class="why-pat">${escapeHTML(info.pattern)}</div>
+          <div class="why-desc">${escapeHTML(info.desc)}</div>
+          <div class="why-meta">${escapeHTML(info.meta)}</div>
+          <div class="why-links">
+            <a href="https://slopsans.vercel.app/benchmarks/" target="_blank" rel="noopener">Slop Sans rules ↗</a>
+            <a href="https://github.com/blader/humanizer/blob/main/SKILL.md" target="_blank" rel="noopener">Humanizer guide ↗</a>
+          </div>
+        </div>
+      `;
+    }
+    const actionsHTML = expanded
+      ? `<button class="btn primary" data-act="x">See “${escapeHTML(xQuery)}” on X</button>`
+      : `<button class="btn primary" data-act="why">Why is this slop?</button><button class="btn ghost" data-act="x">See on X</button>`;
+
     cardEl.innerHTML = `
       <div class="hdr">
         <span class="mark">D</span>
@@ -626,21 +717,21 @@
         <button class="close" data-act="close" aria-label="Close">×</button>
       </div>
       <div class="chip">${escapeHTML(phrase)}</div>
-      <div class="actions">
-        <button class="btn primary" data-act="google">Search Google</button>
-        <button class="btn ghost" data-act="x">Search on X</button>
-      </div>
+      ${whyHTML}
+      <div class="actions">${actionsHTML}</div>
     `;
     cardEl.querySelector('[data-act="close"]').onclick = () => hideCard();
-    cardEl.querySelector('[data-act="google"]').onclick = () => {
-      window.open(`https://www.google.com/search?q=${encodeURIComponent(`"${searchQuery}"`)}`, "_blank", "noopener");
-      hideCard();
-    };
+    const whyBtn = cardEl.querySelector('[data-act="why"]');
+    if (whyBtn) {
+      whyBtn.onclick = () => showReadOnlyCard({
+        category, certainty, phrase, searchQuery, blockCount, passageScore, expanded: true, anchorRect,
+      });
+    }
     cardEl.querySelector('[data-act="x"]').onclick = () => {
-      window.open(`https://x.com/search?q=${encodeURIComponent(`"${searchQuery}"`)}&f=live`, "_blank", "noopener");
+      window.open(`https://x.com/search?q=${encodeURIComponent(`"${xQuery}"`)}&f=live`, "_blank", "noopener");
       hideCard();
     };
-    positionCard(anchorRect, false);
+    positionCard(anchorRect, expanded);
   }
 
   function sentenceBounds(text, start, end) {
@@ -904,6 +995,9 @@
             certainty: entry.certainty,
             phrase: entry.phrase,
             searchQuery: entry.phrase,
+            blockCount: entry.blockCount,
+            passageScore: entry.passageScore,
+            expanded: false,
             anchorRect: r,
           });
           return;

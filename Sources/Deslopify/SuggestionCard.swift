@@ -123,10 +123,21 @@ final class SuggestionBoxView: NSView {
 
 /// Grammarly-style minimalistic non-activating popover showing flagged phrases and Humanizer rewrites.
 final class SuggestionCard: NSObject {
+    struct ReadOnlyInfo {
+        let pid: pid_t
+        let category: String
+        let certainty: Certainty
+        let phrase: String
+        let searchQuery: String
+        let blockClichéCount: Int
+        let passageScore: Int?
+        let expanded: Bool
+    }
+
     private enum State {
         case hidden
         case preview(reading: Reading, mark: Mark?, anchor: CGRect)
-        case readOnly(pid: pid_t, category: String, certainty: Certainty, phrase: String, searchQuery: String, anchor: CGRect)
+        case readOnly(info: ReadOnlyInfo, anchor: CGRect)
         case loading(target: RewriteTarget, anchor: CGRect, task: RewriteTask)
         case ready(target: RewriteTarget, suggestion: RewriteSuggestion, remainingSlop: Int, status: String?, anchor: CGRect)
         case failed(target: RewriteTarget, message: String, anchor: CGRect)
@@ -157,7 +168,8 @@ final class SuggestionCard: NSObject {
     var isPinned: Bool {
         switch state {
         case .loading, .ready, .failed: return true
-        case .hidden, .preview, .readOnly: return false
+        case .readOnly(let info, _): return info.expanded
+        case .hidden, .preview: return false
         }
     }
 
@@ -167,7 +179,7 @@ final class SuggestionCard: NSObject {
     }
 
     func matchesReadOnlyPid(_ pid: pid_t) -> Bool {
-        if case .readOnly(let activePid, _, _, _, _, _) = state { return activePid == pid }
+        if case .readOnly(let info, _) = state { return info.pid == pid }
         return false
     }
 
@@ -190,13 +202,13 @@ final class SuggestionCard: NSObject {
         render()
     }
 
-    func showReadOnly(pid: pid_t, category: String, certainty: Certainty, phrase: String, searchQuery: String, anchor: CGRect) {
-        if case .readOnly(let p, let c, let cert, let ph, _, let a) = state,
-           p == pid, c == category, cert == certainty, ph == phrase,
+    func showReadOnly(_ info: ReadOnlyInfo, anchor: CGRect) {
+        if !info.expanded, case .readOnly(let cur, let a) = state,
+           cur.pid == info.pid, cur.category == info.category, cur.certainty == info.certainty, cur.phrase == info.phrase,
            abs(a.minX - anchor.minX) < 4, abs(a.minY - anchor.minY) < 4 {
             return
         }
-        state = .readOnly(pid: pid, category: category, certainty: certainty, phrase: phrase, searchQuery: searchQuery, anchor: anchor)
+        state = .readOnly(info: info, anchor: anchor)
         render()
     }
 
@@ -335,10 +347,10 @@ final class SuggestionCard: NSObject {
             anchor = a
             width = reading.isEditable ? 332 : 272
             content = buildPreviewView(reading: reading, mark: mark)
-        case .readOnly(_, let category, let certainty, let phrase, let searchQuery, let a):
+        case .readOnly(let info, let a):
             anchor = a
-            width = 336
-            content = buildReadOnlyView(category: category, certainty: certainty, phrase: phrase, searchQuery: searchQuery)
+            width = info.expanded ? 386 : 336
+            content = buildReadOnlyView(info: info, anchor: a)
         case .loading(let target, let a, _):
             anchor = a
             width = 356
@@ -383,38 +395,141 @@ final class SuggestionCard: NSObject {
         panel.setFrame(CGRect(origin: CGPoint(x: x, y: y), size: size), display: true)
     }
 
-    private func buildReadOnlyView(category: String, certainty: Certainty, phrase: String, searchQuery: String) -> NSView {
-        let stack = verticalStack(spacing: 12)
-        let tagColor: NSColor = switch certainty {
+    private func buildReadOnlyView(info: ReadOnlyInfo, anchor: CGRect) -> NSView {
+        let stack = verticalStack(spacing: 11)
+        let tagColor: NSColor = switch info.certainty {
         case .veryHigh: accentColor.nsColor
         case .high: accentColor.nsColor.withAlphaComponent(0.85)
         case .moderate: Palette.secondaryText
         }
-        let header = headerRow(title: category, badge: certainty.rawValue, badgeColor: tagColor, closable: true)
+        let header = headerRow(title: info.category, badge: info.certainty.rawValue, badgeColor: tagColor, closable: true)
         stack.addArrangedSubview(header)
         header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        let chip = PhraseChipView(phrase: phrase, accent: accentColor.nsColor)
+        let chip = PhraseChipView(phrase: info.phrase, accent: accentColor.nsColor)
         stack.addArrangedSubview(chip)
         chip.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        let buttons = horizontalStack(spacing: 8)
-        buttons.addArrangedSubview(PillButton(title: "Search Google", style: .primary(accentColor)) { [weak self] in
-            self?.openSearch(base: "https://www.google.com/search?q=", query: searchQuery, suffix: "")
-        })
-        buttons.addArrangedSubview(PillButton(title: "Search on X", style: .ghost) { [weak self] in
-            self?.openSearch(base: "https://x.com/search?q=", query: searchQuery, suffix: "&f=live")
-        })
-        stack.addArrangedSubview(buttons)
+        let xQuery = trimForXSearch(info.searchQuery, category: info.category)
+
+        if info.expanded {
+            let (pattern, desc, meta) = ruleExplanation(info)
+            let box = SuggestionBoxView(barColor: accentColor.nsColor.withAlphaComponent(0.5))
+            let inner = verticalStack(spacing: 5)
+            inner.translatesAutoresizingMaskIntoConstraints = false
+            inner.addArrangedSubview(wrappingLabel(pattern, size: 12, weight: .semibold, color: Palette.primaryText))
+            inner.addArrangedSubview(wrappingLabel(desc, size: 11.5, weight: .regular, color: Palette.secondaryText))
+            inner.addArrangedSubview(wrappingLabel(meta, size: 11, weight: .regular, color: Palette.secondaryText))
+
+            let links = horizontalStack(spacing: 12)
+            links.addArrangedSubview(linkButton("Slop Sans rules ↗", url: "https://slopsans.vercel.app/benchmarks/"))
+            links.addArrangedSubview(linkButton("Humanizer guide ↗", url: "https://github.com/blader/humanizer/blob/main/SKILL.md"))
+            inner.addArrangedSubview(links)
+
+            box.addSubview(inner)
+            NSLayoutConstraint.activate([
+                inner.topAnchor.constraint(equalTo: box.topAnchor, constant: 9),
+                inner.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -9),
+                inner.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
+                inner.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
+            ])
+            stack.addArrangedSubview(box)
+            box.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+            let buttons = horizontalStack(spacing: 8)
+            buttons.addArrangedSubview(PillButton(title: "See “\(xQuery)” on X", style: .primary(accentColor)) { [weak self] in
+                self?.openXSearch(query: xQuery)
+            })
+            stack.addArrangedSubview(buttons)
+        } else {
+            let buttons = horizontalStack(spacing: 8)
+            buttons.addArrangedSubview(PillButton(title: "Why is this slop?", style: .primary(accentColor)) { [weak self] in
+                let expanded = ReadOnlyInfo(
+                    pid: info.pid, category: info.category, certainty: info.certainty,
+                    phrase: info.phrase, searchQuery: info.searchQuery,
+                    blockClichéCount: info.blockClichéCount, passageScore: info.passageScore, expanded: true
+                )
+                self?.showReadOnly(expanded, anchor: anchor)
+            })
+            buttons.addArrangedSubview(PillButton(title: "See on X", style: .ghost) { [weak self] in
+                self?.openXSearch(query: xQuery)
+            })
+            stack.addArrangedSubview(buttons)
+        }
         return stack
     }
 
-    private func openSearch(base: String, query: String, suffix: String) {
+    private func linkButton(_ title: String, url: String) -> NSView {
+        let button = PillButton(title: title, style: .ghost) { [weak self] in
+            guard let target = URL(string: url) else { return }
+            self?.hide()
+            NSWorkspace.shared.open(target)
+        }
+        return button
+    }
+
+    private func trimForXSearch(_ phrase: String, category: String) -> String {
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'“”‘’.,:;!?—-"))
+        let clean = phrase.trimmingCharacters(in: trimSet)
+        let lower = clean.lowercased()
+        if category == SlopCategory.contrast.rawValue {
+            if lower.contains("comes into play") { return "comes into play" }
+            if lower.contains("not about") { return "it's not about" }
+            if lower.contains("not just") { return "it's not just" }
+            if lower.contains("you don't need more") { return "you don't need more" }
+        }
+        let words = clean.split(whereSeparator: \.isWhitespace).map(String.init)
+        if words.count <= 4 { return words.joined(separator: " ") }
+        let leadFiller: Set<String> = ["in", "the", "a", "an", "of", "to", "for", "by", "with", "today's", "we'll", "this"]
+        var start = 0
+        while start < words.count - 3 && leadFiller.contains(words[start].lowercased()) { start += 1 }
+        return words[start..<min(start + 4, words.count)].joined(separator: " ")
+    }
+
+    private func ruleExplanation(_ info: ReadOnlyInfo) -> (String, String, String) {
+        let lower = info.phrase.lowercased()
+        let pattern: String
+        let desc: String
+        switch info.category {
+        case SlopCategory.contrast.rawValue:
+            if lower.contains("stop ") && lower.contains("start") {
+                pattern = "Negative parallelism (\"Stop X, start Y\")"
+            } else if lower.contains("comes into play") {
+                pattern = "Formulaic pivot (\"where X comes into play\")"
+            } else {
+                pattern = "Negative parallelism (\"Not just X, it's Y\")"
+            }
+            desc = "LLMs lean heavily on punchy binary contrasts to sound authoritative."
+        case SlopCategory.signatureCue.rawValue:
+            pattern = "Staged hook / mic-drop closer"
+            desc = "Dramatic opener or one-line closer heavily overrepresented in AI posts."
+        case SlopCategory.learnedPair.rawValue:
+            pattern = "High-odds AI word pair"
+            desc = "Adverb–verb or adjective–noun pairing flagged by Slop Sans' Naive Bayes scorer."
+        case "AI-style passage":
+            pattern = "Character n-gram passage signal"
+            desc = "Overall phrasing rhythm tripped the EcoGPT DualDet-v3-9B distilled scorer."
+        default:
+            pattern = "Stock AI phrasing"
+            desc = "Overrepresented phrase mined from paired human vs. AI writing corpora."
+        }
+        var parts: [String] = []
+        if info.blockClichéCount > 0 {
+            parts.append("\(info.blockClichéCount) cliché\(info.blockClichéCount == 1 ? "" : "s") in this post")
+        }
+        if let score = info.passageScore {
+            parts.append("score \(score) (cutoff 1,292)")
+        }
+        parts.append("Style cue, not proof of authorship")
+        return (pattern, desc, parts.joined(separator: " · "))
+    }
+
+    private func openXSearch(query: String) {
         let quoted = "\"\(query)\""
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&=+#")
         guard let encoded = quoted.addingPercentEncoding(withAllowedCharacters: allowed),
-              let url = URL(string: base + encoded + suffix) else { return }
+              let url = URL(string: "https://x.com/search?q=\(encoded)&f=live") else { return }
         hide()
         NSWorkspace.shared.open(url)
     }

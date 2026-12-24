@@ -6,6 +6,8 @@ struct ReadOnlyMark {
     let phrase: String
     let category: SlopCategory
     let certainty: Certainty
+    let blockClichéCount: Int
+    let passageScore: Int?
     let rects: [CGRect]
 }
 
@@ -14,6 +16,8 @@ struct PassageFlag {
     let certainty: Certainty
     let displayText: String
     let searchQuery: String
+    let blockClichéCount: Int
+    let passageScore: Int
 }
 
 struct WindowScan {
@@ -297,7 +301,14 @@ final class WindowScanner {
                         blockClichéCount: matches.count,
                         passageFlagged: passageScore != nil
                     )
-                    localMarks.append(ReadOnlyMark(phrase: phrase, category: match.category, certainty: certainty, rects: rects))
+                    localMarks.append(ReadOnlyMark(
+                        phrase: phrase,
+                        category: match.category,
+                        certainty: certainty,
+                        blockClichéCount: matches.count,
+                        passageScore: passageScore,
+                        rects: rects
+                    ))
                 }
             }
             blockMarks[index] = localMarks
@@ -312,7 +323,9 @@ final class WindowScanner {
                         frame: clipped,
                         certainty: self.passageCertainty(score: score),
                         displayText: display,
-                        searchQuery: query
+                        searchQuery: query,
+                        blockClichéCount: matches.count,
+                        passageScore: score
                     )
                 }
             }
@@ -334,7 +347,14 @@ final class WindowScanner {
                     return seenRectKeys.insert(key).inserted
                 }
                 if !unique.isEmpty {
-                    marks.append(ReadOnlyMark(phrase: mark.phrase, category: mark.category, certainty: mark.certainty, rects: unique))
+                    marks.append(ReadOnlyMark(
+                        phrase: mark.phrase,
+                        category: mark.category,
+                        certainty: mark.certainty,
+                        blockClichéCount: mark.blockClichéCount,
+                        passageScore: mark.passageScore,
+                        rects: unique
+                    ))
                 }
             }
         }
