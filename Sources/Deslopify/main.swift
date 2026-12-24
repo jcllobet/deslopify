@@ -7,9 +7,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let colorKey = "highlightColor"
     private static let modelKey = "rewriteModel"
     private static let readOnlyKey = "scanReadingView"
+    private static let pasteGuardKey = "warnRawAIPaste"
 
     private let tracker = FocusTracker()
     private let scanner = WindowScanner()
+    private let pasteGuard = PasteGuard()
     private let bridge = LocalBridge()
     private var overlay: Overlay?
     private var status: NSStatusItem!
@@ -29,6 +31,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private var warnRawAIPaste: Bool {
+        get {
+            UserDefaults.standard.object(forKey: Self.pasteGuardKey) as? Bool ?? true
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.pasteGuardKey)
+            pasteGuard.enabled = tracker.enabled && newValue
+        }
+    }
+
     private var highlightColor: HighlightColor {
         get {
             UserDefaults.standard.string(forKey: Self.colorKey).flatMap(HighlightColor.init(rawValue:)) ?? .orange
@@ -36,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         set {
             UserDefaults.standard.set(newValue.rawValue, forKey: Self.colorKey)
             overlay?.color = newValue
+            pasteGuard.accentColor = newValue
         }
     }
 
@@ -46,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         set {
             UserDefaults.standard.set(newValue.rawValue, forKey: Self.modelKey)
             overlay?.model = newValue
+            pasteGuard.model = newValue
         }
     }
 
@@ -87,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.latest = reading
             self.scanner.excludedFrame = reading?.isEditable == true ? reading?.frame : nil
             overlay.show(reading)
+            self.pasteGuard.evaluate(reading: reading)
             self.log(reading)
         }
         tracker.onWindowMoved = { [weak self] in
@@ -103,6 +118,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.logScan(scan)
         }
         scanner.enabled = tracker.enabled && scanReadingView
+        pasteGuard.accentColor = highlightColor
+        pasteGuard.model = rewriteModel
+        pasteGuard.enabled = tracker.enabled && warnRawAIPaste
+        pasteGuard.onApplied = { [weak self] in self?.tracker.refresh() }
         bridge.modelProvider = { [weak self] in self?.rewriteModel ?? .sonnet }
         bridge.onExtensionStateChanged = { [weak self] active in
             guard let self else { return }
@@ -113,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bridge.start()
         tracker.start()
         scanner.start()
+        pasteGuard.start()
     }
 
     private func log(_ reading: Reading?) {
@@ -149,6 +169,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let readOnly = menu.addItem(withTitle: "Scan reading view (X, Slack, web)", action: #selector(toggleReadingView), keyEquivalent: "")
         readOnly.target = self
         readOnly.state = scanReadingView ? .on : .off
+        let paste = menu.addItem(withTitle: "Warn on raw AI paste (Slack, Messages)", action: #selector(togglePasteGuard), keyEquivalent: "")
+        paste.target = self
+        paste.state = warnRawAIPaste ? .on : .off
         menu.addItem(.separator())
 
         if let latest {
@@ -189,6 +212,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         modelItem.submenu = modelMenu
 
+        let muted = pasteGuard.mutedEntries
+        if !muted.isEmpty {
+            let mutedItem = menu.addItem(withTitle: "Muted paste targets", action: nil, keyEquivalent: "")
+            let mutedMenu = NSMenu()
+            for entry in muted {
+                let item = mutedMenu.addItem(withTitle: "Unmute \(entry.label)", action: #selector(unmutePasteTarget(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = entry.key
+            }
+            mutedMenu.addItem(.separator())
+            mutedMenu.addItem(withTitle: "Reset all muted targets", action: #selector(resetPasteMutes), keyEquivalent: "").target = self
+            mutedItem.submenu = mutedMenu
+        }
+
         menu.addItem(.separator())
         let login = menu.addItem(withTitle: "Open at login", action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self
@@ -209,10 +246,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggle() {
         tracker.enabled.toggle()
         scanner.enabled = tracker.enabled && scanReadingView
+        pasteGuard.enabled = tracker.enabled && warnRawAIPaste
     }
 
     @objc private func toggleReadingView() {
         scanReadingView.toggle()
+    }
+
+    @objc private func togglePasteGuard() {
+        warnRawAIPaste.toggle()
+    }
+
+    @objc private func unmutePasteTarget(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        pasteGuard.unmute(key: key)
+    }
+
+    @objc private func resetPasteMutes() {
+        pasteGuard.resetAllMutes()
     }
 
     @objc private func selectColor(_ sender: NSMenuItem) {
