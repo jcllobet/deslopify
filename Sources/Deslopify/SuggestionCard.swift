@@ -153,6 +153,7 @@ final class SuggestionCard: NSObject {
     }
 
     var accentColor: HighlightColor = .orange { didSet { rebuildIfVisible() } }
+    var provider: RewriteProvider = .auto
     var model: ClaudeModel = .sonnet
     var onApplied: () -> Void = {}
 
@@ -278,6 +279,7 @@ final class SuggestionCard: NSObject {
             scope: target.scope,
             flaggedPhrases: target.phrases,
             surroundingContext: target.context,
+            provider: provider,
             model: model,
             deliverOn: .main
         ) { [weak self] result in
@@ -578,9 +580,14 @@ final class SuggestionCard: NSObject {
 
     private func buildLoadingView(target: RewriteTarget) -> NSView {
         let stack = verticalStack(spacing: 12)
+        let engineBadge: String = switch provider {
+        case .openAI: "ChatGPT"
+        case .claudeCode: model.rawValue.capitalized
+        case .auto: OpenAIOAuth.shared.isSignedIn ? "ChatGPT" : model.rawValue.capitalized
+        }
         let header = headerRow(
             title: "Rewriting \(target.scope.rawValue)…",
-            badge: model.rawValue.capitalized,
+            badge: engineBadge,
             badgeColor: Palette.secondaryText,
             closable: true
         )

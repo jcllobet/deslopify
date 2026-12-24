@@ -15,6 +15,10 @@ final class Overlay {
         }
     }
 
+    var provider: RewriteProvider = .auto {
+        didSet { card.provider = provider }
+    }
+
     var model: ClaudeModel = .sonnet {
         didSet { card.model = model }
     }

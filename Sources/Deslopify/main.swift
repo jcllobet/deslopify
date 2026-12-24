@@ -5,6 +5,7 @@ import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let colorKey = "highlightColor"
+    private static let providerKey = "rewriteProvider"
     private static let modelKey = "rewriteModel"
     private static let readOnlyKey = "scanReadingView"
     private static let pasteGuardKey = "warnRawAIPaste"
@@ -13,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let scanner = WindowScanner()
     private let pasteGuard = PasteGuard()
     private let bridge = LocalBridge()
+    private let onboarding = OnboardingWindow()
     private var overlay: Overlay?
     private var status: NSStatusItem!
     private var latest: Reading?
@@ -52,6 +54,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private var rewriteProvider: RewriteProvider {
+        get {
+            UserDefaults.standard.string(forKey: Self.providerKey).flatMap(RewriteProvider.init(rawValue:)) ?? .auto
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: Self.providerKey)
+            overlay?.provider = newValue
+            pasteGuard.provider = newValue
+            onboarding.activeProvider = newValue
+        }
+    }
+
     private var rewriteModel: ClaudeModel {
         get {
             UserDefaults.standard.string(forKey: Self.modelKey).flatMap(ClaudeModel.init(rawValue:)) ?? .sonnet
@@ -60,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             UserDefaults.standard.set(newValue.rawValue, forKey: Self.modelKey)
             overlay?.model = newValue
             pasteGuard.model = newValue
+            onboarding.claudeModel = newValue
         }
     }
 
@@ -74,7 +89,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         status.menu = menu
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        onboarding.accentColor = highlightColor
+        onboarding.activeProvider = rewriteProvider
+        onboarding.claudeModel = rewriteModel
+        onboarding.onProviderChanged = { [weak self] provider in
+            self?.rewriteProvider = provider
+        }
+
+        let showSetup = CommandLine.arguments.contains("--setup")
+            || !UserDefaults.standard.bool(forKey: "completedOnboarding")
+        if showSetup {
+            onboarding.show()
+        }
+
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: !showSetup] as CFDictionary
         guard AXIsProcessTrustedWithOptions(options) else {
             waitForTrust()
             return
@@ -93,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func begin() {
         let overlay = Overlay()
         overlay.color = highlightColor
+        overlay.provider = rewriteProvider
         overlay.model = rewriteModel
         overlay.onApplied = { [weak self] in self?.tracker.refresh() }
         self.overlay = overlay
@@ -119,9 +148,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         scanner.enabled = tracker.enabled && scanReadingView
         pasteGuard.accentColor = highlightColor
+        pasteGuard.provider = rewriteProvider
         pasteGuard.model = rewriteModel
         pasteGuard.enabled = tracker.enabled && warnRawAIPaste
         pasteGuard.onApplied = { [weak self] in self?.tracker.refresh() }
+        bridge.providerPicker = { [weak self] in self?.rewriteProvider ?? .auto }
         bridge.modelProvider = { [weak self] in self?.rewriteModel ?? .sonnet }
         bridge.onExtensionStateChanged = { [weak self] active in
             guard let self else { return }
@@ -202,7 +233,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         colorItem.submenu = colorMenu
 
-        let modelItem = menu.addItem(withTitle: "Rewrite model", action: nil, keyEquivalent: "")
+        let providerItem = menu.addItem(withTitle: "Rewrite account", action: nil, keyEquivalent: "")
+        let providerMenu = NSMenu()
+        for option in RewriteProvider.allCases {
+            let item = providerMenu.addItem(withTitle: option.label, action: #selector(selectProvider(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option.rawValue
+            item.state = option == rewriteProvider ? .on : .off
+        }
+        providerMenu.addItem(.separator())
+        providerMenu.addItem(withTitle: "Setup & Accounts…", action: #selector(openSetup), keyEquivalent: "").target = self
+        providerItem.submenu = providerMenu
+
+        let modelItem = menu.addItem(withTitle: "Claude model", action: nil, keyEquivalent: "")
         let modelMenu = NSMenu()
         for option in ClaudeModel.allCases {
             let item = modelMenu.addItem(withTitle: option.label, action: #selector(selectModel(_:)), keyEquivalent: "")
@@ -227,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Setup & Accounts…", action: #selector(openSetup), keyEquivalent: "").target = self
         let login = menu.addItem(withTitle: "Open at login", action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -269,6 +313,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func selectColor(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let color = HighlightColor(rawValue: raw) else { return }
         highlightColor = color
+    }
+
+    @objc private func selectProvider(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let provider = RewriteProvider(rawValue: raw) else { return }
+        rewriteProvider = provider
+    }
+
+    @objc private func openSetup() {
+        onboarding.accentColor = highlightColor
+        onboarding.activeProvider = rewriteProvider
+        onboarding.claudeModel = rewriteModel
+        onboarding.show()
     }
 
     @objc private func selectModel(_ sender: NSMenuItem) {

@@ -61,6 +61,7 @@ final class PasteGuard {
         }
     }
     var accentColor: HighlightColor = .orange { didSet { renderIfVisible() } }
+    var provider: RewriteProvider = .auto
     var model: ClaudeModel = .sonnet
     var onApplied: () -> Void = {}
 
@@ -335,6 +336,7 @@ final class PasteGuard {
             scope: .paragraph,
             flaggedPhrases: phrases,
             surroundingContext: nil,
+            provider: provider,
             model: model,
             deliverOn: .main
         ) { [weak self] result in

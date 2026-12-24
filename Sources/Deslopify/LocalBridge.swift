@@ -10,6 +10,7 @@ final class LocalBridge {
     static let port: UInt16 = 47821
     private static let leaseDuration: TimeInterval = 35
 
+    var providerPicker: () -> RewriteProvider = { .auto }
     var modelProvider: () -> ClaudeModel = { .sonnet }
     var onExtensionStateChanged: (Bool) -> Void = { _ in }
 
@@ -122,12 +123,14 @@ final class LocalBridge {
                 return
             }
             let scope = RewriteScope(rawValue: payload.scope ?? "sentence") ?? .sentence
+            let provider = providerPicker()
             let model = modelProvider()
             Humanizer.standard.rewrite(
                 text: payload.text,
                 scope: scope,
                 flaggedPhrases: payload.flaggedPhrases ?? [],
                 surroundingContext: payload.surroundingContext,
+                provider: provider,
                 model: model,
                 deliverOn: queue
             ) { result in

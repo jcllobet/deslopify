@@ -5,6 +5,20 @@ public enum RewriteScope: String, Sendable {
     case paragraph
 }
 
+public enum RewriteProvider: String, CaseIterable, Sendable {
+    case auto
+    case openAI
+    case claudeCode
+
+    public var label: String {
+        switch self {
+        case .auto: "Automatic"
+        case .openAI: "ChatGPT (Sign in with ChatGPT)"
+        case .claudeCode: "Claude Code"
+        }
+    }
+}
+
 public enum ClaudeModel: String, CaseIterable, Sendable {
     case sonnet
     case haiku
@@ -30,6 +44,7 @@ public struct RewriteSuggestion: Equatable, Sendable {
 }
 
 public enum HumanizerError: LocalizedError, Sendable {
+    case noProviderConnected
     case claudeNotFound
     case emptyOutput
     case failed(String)
@@ -37,22 +52,25 @@ public enum HumanizerError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
+        case .noProviderConnected:
+            "No AI account connected. Open Setup & Accounts from the D menu bar icon to sign in with ChatGPT or Claude."
         case .claudeNotFound:
-            "Claude Code CLI not found. Install claude or set DESLOPIFY_CLAUDE_PATH."
+            "Claude Code is not installed. Open Setup & Accounts from the D menu bar icon to connect Claude or ChatGPT."
         case .emptyOutput:
-            "Claude returned an empty rewrite."
+            "The AI returned an empty rewrite."
         case .failed(let message):
-            "Claude rewrite failed: \(message)"
+            "Rewrite failed: \(message)"
         case .cancelled:
             "Cancelled."
         }
     }
 }
 
-/// Handle for cancelling an in-flight Claude Code rewrite subprocess.
+/// Handle for cancelling an in-flight rewrite (subprocess or HTTPS request).
 public final class RewriteTask: @unchecked Sendable {
     private let lock = NSLock()
     private var process: Process?
+    private var urlTask: URLSessionTask?
     private var isCancelled = false
 
     func attach(_ process: Process) -> Bool {
@@ -63,13 +81,24 @@ public final class RewriteTask: @unchecked Sendable {
         return true
     }
 
+    func attach(_ task: URLSessionTask) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if isCancelled { return false }
+        self.urlTask = task
+        return true
+    }
+
     public func cancel() {
         lock.lock()
         isCancelled = true
-        let active = process
+        let activeProc = process
+        let activeURL = urlTask
         process = nil
+        urlTask = nil
         lock.unlock()
-        if let active, active.isRunning { active.terminate() }
+        if let activeProc, activeProc.isRunning { activeProc.terminate() }
+        activeURL?.cancel()
     }
 
     var cancelled: Bool {
@@ -79,7 +108,21 @@ public final class RewriteTask: @unchecked Sendable {
     }
 }
 
-/// Rewrites a sentence or paragraph using the bundled Humanizer skill through the user's Claude Code CLI.
+public struct ClaudeStatus: Equatable, Sendable {
+    public let installed: Bool
+    public let loggedIn: Bool
+    public let path: String?
+
+    public init(installed: Bool, loggedIn: Bool, path: String?) {
+        self.installed = installed
+        self.loggedIn = loggedIn
+        self.path = path
+    }
+}
+
+/// Rewrites a sentence or paragraph using the bundled Humanizer skill via either:
+/// - OpenAI's official "Sign in with ChatGPT" direct OAuth 2.0 Responses API (zero CLI), or
+/// - The user's local Claude Code CLI (`claude -p`).
 public struct Humanizer: Sendable {
     public static let standard = Humanizer(
         skillURL: Bundle.module.resourceURL!.appendingPathComponent("Resources/Humanizer.md")
@@ -108,16 +151,124 @@ public struct Humanizer: Sendable {
             let path = "\(dir)/claude"
             if fm.isExecutableFile(atPath: path) { return path }
         }
+        // Fallback: check login shell PATH (covers nvm, fnm, mise, volta installs)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        proc.arguments = ["-lc", "command -v claude"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        if (try? proc.run()) != nil {
+            let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            proc.waitUntilExit()
+            if !out.isEmpty, fm.isExecutableFile(atPath: out) { return out }
+        }
         return nil
     }
 
-    /// Runs `claude -p` asynchronously and invokes `completion` on `queue` (or a background queue if nil).
+    public static func claudeStatus() -> ClaudeStatus {
+        guard let path = locateClaude() else {
+            return ClaudeStatus(installed: false, loggedIn: false, path: nil)
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: path)
+        proc.arguments = ["auth", "status"]
+        var env = ProcessInfo.processInfo.environment
+        env.removeValue(forKey: "CLAUDECODE")
+        proc.environment = env
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        guard (try? proc.run()) != nil else {
+            return ClaudeStatus(installed: true, loggedIn: false, path: path)
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        if let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let logged = json["loggedIn"] as? Bool {
+            return ClaudeStatus(installed: true, loggedIn: logged, path: path)
+        }
+        return ClaudeStatus(installed: true, loggedIn: proc.terminationStatus == 0, path: path)
+    }
+
+    /// One-click helper for non-devs: installs official standalone Claude Code if missing, then launches
+    /// `claude auth login` so the user authorizes in their browser without touching Terminal.
+    public static func connectClaude(
+        onProgress: @escaping (String) -> Void,
+        completion: @escaping (Result<ClaudeStatus, HumanizerError>) -> Void
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let report: (String) -> Void = { msg in DispatchQueue.main.async { onProgress(msg) } }
+            let finish: (Result<ClaudeStatus, HumanizerError>) -> Void = { res in DispatchQueue.main.async { completion(res) } }
+            var path = locateClaude()
+            if path == nil {
+                report("Installing official Claude helper…")
+                let install = Process()
+                install.executableURL = URL(fileURLWithPath: "/bin/zsh")
+                install.arguments = ["-lc", "curl -fsSL https://claude.ai/install.sh | bash"]
+                let errPipe = Pipe()
+                install.standardOutput = FileHandle.nullDevice
+                install.standardError = errPipe
+                do {
+                    try install.run()
+                    install.waitUntilExit()
+                    guard install.terminationStatus == 0 else {
+                        let msg = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                        finish(.failure(.failed(msg.isEmpty ? "Installer exited with \(install.terminationStatus)" : msg)))
+                        return
+                    }
+                    path = locateClaude()
+                } catch {
+                    finish(.failure(.failed(error.localizedDescription)))
+                    return
+                }
+            }
+            guard let claudePath = path else {
+                finish(.failure(.claudeNotFound))
+                return
+            }
+            let current = claudeStatus()
+            if current.loggedIn {
+                finish(.success(current))
+                return
+            }
+            report("Complete sign-in in your browser…")
+            let login = Process()
+            login.executableURL = URL(fileURLWithPath: claudePath)
+            login.arguments = ["auth", "login"]
+            var env = ProcessInfo.processInfo.environment
+            env.removeValue(forKey: "CLAUDECODE")
+            login.environment = env
+            let errPipe = Pipe()
+            login.standardOutput = FileHandle.nullDevice
+            login.standardError = errPipe
+            do {
+                try login.run()
+                login.waitUntilExit()
+            } catch {
+                finish(.failure(.failed(error.localizedDescription)))
+                return
+            }
+            let after = claudeStatus()
+            if after.loggedIn {
+                finish(.success(after))
+            } else {
+                let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                finish(.failure(.failed(err.isEmpty ? "Sign-in did not finish." : err)))
+            }
+        }
+    }
+
+    /// Runs a rewrite asynchronously using the chosen provider (`auto` prefers signed-in OpenAI OAuth or Claude Code).
     @discardableResult
     public func rewrite(
         text: String,
         scope: RewriteScope,
         flaggedPhrases: [String],
         surroundingContext: String? = nil,
+        provider: RewriteProvider = .auto,
         model: ClaudeModel = .sonnet,
         deliverOn queue: DispatchQueue? = nil,
         completion: @escaping (Result<RewriteSuggestion, HumanizerError>) -> Void
@@ -129,6 +280,7 @@ public struct Humanizer: Sendable {
                 scope: scope,
                 flaggedPhrases: flaggedPhrases,
                 surroundingContext: surroundingContext,
+                provider: provider,
                 model: model,
                 task: task
             )
@@ -141,16 +293,31 @@ public struct Humanizer: Sendable {
         return task
     }
 
-    /// Runs up to two passes: if the first rewrite leaves slop phrases behind or echoes the input
-    /// unchanged, automatically runs one targeted cleanup pass.
+    private func resolveProvider(_ requested: RewriteProvider) -> RewriteProvider? {
+        switch requested {
+        case .openAI:
+            return OpenAIOAuth.shared.isSignedIn ? .openAI : nil
+        case .claudeCode:
+            return Humanizer.locateClaude() != nil ? .claudeCode : nil
+        case .auto:
+            if OpenAIOAuth.shared.isSignedIn { return .openAI }
+            if Humanizer.locateClaude() != nil { return .claudeCode }
+            return nil
+        }
+    }
+
     private func runWithVerification(
         text: String,
         scope: RewriteScope,
         flaggedPhrases: [String],
         surroundingContext: String?,
+        provider: RewriteProvider,
         model: ClaudeModel,
         task: RewriteTask
     ) -> Result<RewriteSuggestion, HumanizerError> {
+        guard let activeProvider = resolveProvider(provider) else {
+            return .failure(.noProviderConnected)
+        }
         let firstPrompt = buildPrompt(
             text: text,
             scope: scope,
@@ -159,7 +326,7 @@ public struct Humanizer: Sendable {
             previousAttempt: nil,
             remainingIssues: []
         )
-        let first = runOnce(prompt: firstPrompt, scope: scope, model: model, task: task)
+        let first = runOnce(prompt: firstPrompt, scope: scope, provider: activeProvider, model: model, task: task)
         guard case .success(let suggestion) = first else { return first }
 
         let unchanged = normalize(suggestion.text) == normalize(text)
@@ -176,25 +343,15 @@ public struct Humanizer: Sendable {
             previousAttempt: suggestion.text,
             remainingIssues: remaining
         )
-        let second = runOnce(prompt: retryPrompt, scope: scope, model: model, task: task)
+        let second = runOnce(prompt: retryPrompt, scope: scope, provider: activeProvider, model: model, task: task)
         if case .success(let refined) = second {
             return .success(refined)
         }
         return .success(suggestion)
     }
 
-    private func runOnce(
-        prompt: String,
-        scope: RewriteScope,
-        model: ClaudeModel,
-        task: RewriteTask
-    ) -> Result<RewriteSuggestion, HumanizerError> {
-        guard let claudePath = Humanizer.locateClaude() else { return .failure(.claudeNotFound) }
-        guard !task.cancelled else { return .failure(.cancelled) }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: claudePath)
-        let extraInstruction = """
+    private func extraInstruction(scope: RewriteScope) -> String {
+        """
         You are acting as a Grammarly-style inline de-slopify assistant inside a macOS app.
         Apply the Humanizer rules above to restructure and rewrite ONLY the text inside <draft>.
 
@@ -208,6 +365,47 @@ public struct Humanizer: Sendable {
           <reason>3 to 8 words naming what you improved</reason>
           <rewrite>the rewritten \(scope.rawValue) as plain text</rewrite>
         """
+    }
+
+    private func runOnce(
+        prompt: String,
+        scope: RewriteScope,
+        provider: RewriteProvider,
+        model: ClaudeModel,
+        task: RewriteTask
+    ) -> Result<RewriteSuggestion, HumanizerError> {
+        switch provider {
+        case .openAI:
+            return runOpenAI(prompt: prompt, scope: scope, task: task)
+        case .claudeCode, .auto:
+            return runClaudeCode(prompt: prompt, scope: scope, model: model, task: task)
+        }
+    }
+
+    private func runOpenAI(prompt: String, scope: RewriteScope, task: RewriteTask) -> Result<RewriteSuggestion, HumanizerError> {
+        let skill = (try? String(contentsOf: skillURL, encoding: .utf8)) ?? ""
+        let instructions = skill + "\n\n" + extraInstruction(scope: scope)
+        switch OpenAIOAuth.shared.completeStreaming(instructions: instructions, prompt: prompt, task: task) {
+        case .success(let raw):
+            if task.cancelled { return .failure(.cancelled) }
+            guard let parsed = parseResponse(raw) else { return .failure(.emptyOutput) }
+            return .success(parsed)
+        case .failure(let err):
+            return task.cancelled ? .failure(.cancelled) : .failure(.failed(err.localizedDescription))
+        }
+    }
+
+    private func runClaudeCode(
+        prompt: String,
+        scope: RewriteScope,
+        model: ClaudeModel,
+        task: RewriteTask
+    ) -> Result<RewriteSuggestion, HumanizerError> {
+        guard let claudePath = Humanizer.locateClaude() else { return .failure(.claudeNotFound) }
+        guard !task.cancelled else { return .failure(.cancelled) }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: claudePath)
         process.arguments = [
             "-p",
             "--restricted",
@@ -217,7 +415,7 @@ public struct Humanizer: Sendable {
             "--effort", "low",
             "--model", model.rawValue,
             "--system-prompt-file", skillURL.path,
-            "--append-system-prompt", extraInstruction,
+            "--append-system-prompt", extraInstruction(scope: scope),
         ]
 
         var env = ProcessInfo.processInfo.environment
