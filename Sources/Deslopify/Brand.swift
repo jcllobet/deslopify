@@ -152,6 +152,41 @@ enum BrandLogo {
         return image
     }
 
+    static func drawOpenAILogo(in rect: CGRect, color: NSColor) {
+        let cx = rect.midX
+        let cy = rect.midY
+        let r = min(rect.width, rect.height) * 0.44
+        color.setStroke()
+        let lineW = max(1.3, rect.width * 0.095)
+        for i in 0..<6 {
+            let angle = CGFloat(i) * (.pi / 3)
+            let dx = cos(angle) * r * 0.50
+            let dy = sin(angle) * r * 0.50
+            let petal = NSBezierPath(ovalIn: CGRect(x: cx + dx - r * 0.44, y: cy + dy - r * 0.44, width: r * 0.88, height: r * 0.88))
+            petal.lineWidth = lineW
+            petal.stroke()
+        }
+    }
+
+    static func drawClaudeLogo(in rect: CGRect, color: NSColor) {
+        let cx = rect.midX
+        let cy = rect.midY
+        let outerR = min(rect.width, rect.height) * 0.46
+        let innerR = outerR * 0.22
+        let path = NSBezierPath()
+        let rays = 12
+        for i in 0..<rays {
+            let angle = CGFloat(i) * (2 * .pi / CGFloat(rays)) + (.pi / 24)
+            let len = (i % 2 == 0) ? outerR : outerR * 0.80
+            path.move(to: CGPoint(x: cx + cos(angle) * innerR, y: cy + sin(angle) * innerR))
+            path.line(to: CGPoint(x: cx + cos(angle) * len, y: cy + sin(angle) * len))
+        }
+        path.lineWidth = max(1.5, rect.width * 0.115)
+        path.lineCapStyle = .round
+        color.setStroke()
+        path.stroke()
+    }
+
     /// Writes a PNG app icon at `pixelSize` to `url`.
     static func writeIconPNG(size pixelSize: Int, to url: URL) throws {
         let rep = NSBitmapImageRep(
@@ -196,6 +231,146 @@ final class BrandMarkView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         BrandLogo.drawEmblem(in: bounds, color: color, squircle: false)
+    }
+}
+
+final class ProviderBadgeView: NSView {
+    enum Brand { case openAI, claude }
+    private let brand: Brand
+
+    init(brand: Brand, size: CGFloat = 24) {
+        self.brand = brand
+        super.init(frame: CGRect(x: 0, y: 0, width: size, height: size))
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: size),
+            heightAnchor.constraint(equalToConstant: size),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let bg = NSBezierPath(roundedRect: bounds, xRadius: bounds.width * 0.28, yRadius: bounds.height * 0.28)
+        let iconRect = bounds.insetBy(dx: bounds.width * 0.18, dy: bounds.height * 0.18)
+        switch brand {
+        case .openAI:
+            NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 1).setFill()
+            bg.fill()
+            BrandLogo.drawOpenAILogo(in: iconRect, color: .white)
+        case .claude:
+            NSColor(srgbRed: 0.85, green: 0.47, blue: 0.34, alpha: 1).setFill()
+            bg.fill()
+            BrandLogo.drawClaudeLogo(in: iconRect, color: .white)
+        }
+    }
+}
+
+/// Official-style branded sign-in button with vector OpenAI or Claude emblem.
+final class ProviderSignInButton: NSView {
+    enum Provider {
+        case chatGPT
+        case claude
+    }
+
+    private let provider: Provider
+    private let action: () -> Void
+    private var hovered = false { didSet { needsDisplay = true } }
+    private var pressed = false { didSet { needsDisplay = true } }
+
+    init(provider: Provider, action: @escaping () -> Void) {
+        self.provider = provider
+        self.action = action
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 40).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self
+        ))
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; pressed = false }
+    override func mouseDown(with event: NSEvent) { pressed = true }
+
+    override func mouseUp(with event: NSEvent) {
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        pressed = false
+        if inside { action() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9)
+
+        let title: String
+        let bgColor: NSColor
+        let fgColor: NSColor
+        let borderColor: NSColor?
+
+        switch provider {
+        case .chatGPT:
+            title = "Sign in with ChatGPT"
+            if isDark {
+                bgColor = pressed ? NSColor(white: 0.85, alpha: 1) : (hovered ? NSColor(white: 0.93, alpha: 1) : .white)
+                fgColor = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 1)
+                borderColor = nil
+            } else {
+                bgColor = pressed ? NSColor(white: 0.22, alpha: 1) : (hovered ? NSColor(white: 0.15, alpha: 1) : NSColor(srgbRed: 0.07, green: 0.08, blue: 0.10, alpha: 1))
+                fgColor = .white
+                borderColor = nil
+            }
+        case .claude:
+            title = "Continue with Claude"
+            let base = NSColor(srgbRed: 0.85, green: 0.47, blue: 0.34, alpha: 1)
+            bgColor = pressed ? (base.blended(withFraction: 0.18, of: .black) ?? base)
+                : (hovered ? (base.blended(withFraction: 0.10, of: .black) ?? base) : base)
+            fgColor = .white
+            borderColor = nil
+        }
+
+        bgColor.setFill()
+        path.fill()
+        if let borderColor {
+            borderColor.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
+
+        let font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fgColor]
+        let textSize = (title as NSString).size(withAttributes: attrs)
+        let iconSize: CGFloat = 18
+        let gap: CGFloat = 9
+        let totalW = iconSize + gap + textSize.width
+        let startX = (bounds.width - totalW) / 2
+        let iconRect = CGRect(x: startX, y: (bounds.height - iconSize) / 2, width: iconSize, height: iconSize)
+
+        switch provider {
+        case .chatGPT: BrandLogo.drawOpenAILogo(in: iconRect, color: fgColor)
+        case .claude: BrandLogo.drawClaudeLogo(in: iconRect, color: fgColor)
+        }
+        (title as NSString).draw(
+            at: CGPoint(x: startX + iconSize + gap, y: (bounds.height - textSize.height) / 2),
+            withAttributes: attrs
+        )
     }
 }
 

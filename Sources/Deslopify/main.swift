@@ -268,27 +268,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         colorItem.submenu = colorMenu
 
-        let providerItem = menu.addItem(withTitle: "Rewrite account", action: nil, keyEquivalent: "")
-        let providerMenu = NSMenu()
-        for option in RewriteProvider.allCases {
-            let item = providerMenu.addItem(withTitle: option.label, action: #selector(selectProvider(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = option.rawValue
-            item.state = option == rewriteProvider ? .on : .off
+        let accountTitle: String = switch rewriteProvider {
+        case .openAI where OpenAIOAuth.shared.isSignedIn:
+            "Account: ChatGPT"
+        case .claudeCode:
+            "Account: Claude (\(rewriteModel.rawValue.capitalized))"
+        default:
+            "Account: Not signed in"
         }
-        providerMenu.addItem(.separator())
-        providerMenu.addItem(withTitle: "Setup & Accounts…", action: #selector(openSetup), keyEquivalent: "").target = self
-        providerItem.submenu = providerMenu
+        menu.addItem(withTitle: accountTitle, action: #selector(openSetup), keyEquivalent: "").target = self
 
-        let modelItem = menu.addItem(withTitle: "Claude model", action: nil, keyEquivalent: "")
-        let modelMenu = NSMenu()
-        for option in ClaudeModel.allCases {
-            let item = modelMenu.addItem(withTitle: option.label, action: #selector(selectModel(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = option.rawValue
-            item.state = option == rewriteModel ? .on : .off
+        if rewriteProvider == .claudeCode {
+            let modelItem = menu.addItem(withTitle: "Claude model", action: nil, keyEquivalent: "")
+            let modelMenu = NSMenu()
+            for option in ClaudeModel.allCases {
+                let item = modelMenu.addItem(withTitle: option.label, action: #selector(selectModel(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = option.rawValue
+                item.state = option == rewriteModel ? .on : .off
+            }
+            modelItem.submenu = modelMenu
         }
-        modelItem.submenu = modelMenu
 
         let muted = pasteGuard.mutedEntries
         if !muted.isEmpty {
@@ -382,11 +382,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func selectColor(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let color = HighlightColor(rawValue: raw) else { return }
         highlightColor = color
-    }
-
-    @objc private func selectProvider(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let provider = RewriteProvider(rawValue: raw) else { return }
-        rewriteProvider = provider
     }
 
     @objc private func openSetup() {

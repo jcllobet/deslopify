@@ -20,6 +20,7 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
     private let root = NSView()
     private var axTimer: Timer?
     private var claudeState = ClaudeStatus(installed: false, loggedIn: false, path: nil)
+    private var choosingProvider = false
     private var sandboxText = "Hi Sarah, I hope this email finds you well. In today's fast-paced world, it's not just a feature, it's a game-changer for our team. Let that sink in."
     private var sandboxView: NSTextView?
     private var busyMessage: String?
@@ -139,76 +140,19 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
         stack.addArrangedSubview(axCard)
         axCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
-        // Step 2: Sign in with ChatGPT (Direct OAuth)
+        // Step 2: Single AI Account (either ChatGPT OR Claude — never both)
         let openAIAccount = OpenAIOAuth.shared.account
-        let openAIActive = activeProvider == .openAI || (activeProvider == .auto && openAIAccount != nil)
-        let openAISub: String
-        if let acc = openAIAccount {
-            let who = acc.email ?? "ChatGPT account"
-            let modelNote = acc.selectedModel.map { " · \($0)" } ?? ""
-            openAISub = "Signed in as \(who)\(modelNote). Draws directly from your ChatGPT plan."
-        } else {
-            openAISub = "Direct browser sign-in — no CLI or API key needed. Draws from your ChatGPT Go, Plus, Pro, or Business plan."
-        }
-        var openAIButtons: [NSView] = []
-        if openAIAccount != nil {
-            if !openAIActive {
-                openAIButtons.append(PillButton(title: "Use ChatGPT", style: .primary(accentColor)) { [weak self] in
-                    self?.selectProvider(.openAI)
-                })
-            }
-            openAIButtons.append(PillButton(title: "Sign out", style: .ghost) { [weak self] in
-                OpenAIOAuth.shared.signOut()
-                self?.statusMessage = "Signed out of ChatGPT."
-                self?.statusIsError = false
-                self?.render()
-            })
-        } else {
-            openAIButtons.append(PillButton(title: "Sign in with ChatGPT", style: .primary(accentColor)) { [weak self] in
-                self?.startOpenAISignIn()
-            })
-        }
-        let openAICard = sectionCard(
-            title: "2a. Sign in with ChatGPT (Direct OAuth)",
-            badge: openAIAccount != nil ? (openAIActive ? "Active" : "Connected") : "Recommended",
-            badgeColor: openAIAccount != nil ? Palette.cleanGreen : accentColor.nsColor,
-            subtitle: openAISub,
-            buttons: openAIButtons
-        )
-        stack.addArrangedSubview(openAICard)
-        openAICard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        let connectedOpenAI = !choosingProvider && activeProvider == .openAI && openAIAccount != nil
+        let connectedClaude = !choosingProvider && activeProvider == .claudeCode && claudeState.loggedIn
+        let canRewrite = connectedOpenAI || connectedClaude
 
-        // Step 2b: Claude Code
-        let claudeActive = activeProvider == .claudeCode || (activeProvider == .auto && openAIAccount == nil && claudeState.loggedIn)
-        let claudeSub: String
-        if claudeState.loggedIn {
-            claudeSub = "Claude Code is connected and uses your Claude Pro/Max subscription."
-        } else if claudeState.installed {
-            claudeSub = "Claude Code is installed. Click below to sign in via your browser."
-        } else {
-            claudeSub = "Installs the official Claude helper and opens browser sign-in to use your Claude Pro/Max plan."
-        }
-        var claudeButtons: [NSView] = []
-        if claudeState.loggedIn {
-            if !claudeActive {
-                claudeButtons.append(PillButton(title: "Use Claude", style: .primary(accentColor)) { [weak self] in
-                    self?.selectProvider(.claudeCode)
-                })
-            }
-        } else {
-            claudeButtons.append(PillButton(title: "Connect Claude", style: openAIAccount == nil ? .primary(accentColor) : .ghost) { [weak self] in
-                self?.startClaudeConnect()
-            })
-        }
-        let claudeCard = sectionCard(
-            title: "2b. Connect Claude (Claude Code)",
-            badge: claudeState.loggedIn ? (claudeActive ? "Active" : "Connected") : "Optional",
-            badgeColor: claudeState.loggedIn ? Palette.cleanGreen : Palette.secondaryText,
-            subtitle: claudeSub,
-            buttons: claudeButtons
+        let accountCard = buildAccountCard(
+            openAIAccount: openAIAccount,
+            connectedOpenAI: connectedOpenAI,
+            connectedClaude: connectedClaude
         )
-        stack.addArrangedSubview(claudeCard)
-        claudeCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        stack.addArrangedSubview(accountCard)
+        accountCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         // Step 3: Chrome Extension
         let chromeConnected = lastRenderedChrome
@@ -234,7 +178,7 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
         chromeCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         // Step 4: Try-It Sandbox
-        let sandboxCard = buildSandboxCard(canRewrite: openAIAccount != nil || claudeState.loggedIn)
+        let sandboxCard = buildSandboxCard(canRewrite: canRewrite)
         stack.addArrangedSubview(sandboxCard)
         sandboxCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
@@ -272,6 +216,106 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
             f.size.height = desiredHeight
             win.setFrame(f, display: true, animate: true)
         }
+    }
+
+    private func buildAccountCard(openAIAccount: OpenAIAccount?, connectedOpenAI: Bool, connectedClaude: Bool) -> NSView {
+        let box = CardSurfaceView()
+        box.translatesAutoresizingMaskIntoConstraints = false
+        let inner = verticalStack(spacing: 10)
+        inner.translatesAutoresizingMaskIntoConstraints = false
+
+        let isConnected = connectedOpenAI || connectedClaude
+        let header = horizontalStack(spacing: 8)
+        header.addArrangedSubview(label("2. Sign in to rewrite slop", size: 13.5, weight: .semibold, color: Palette.primaryText))
+        header.addArrangedSubview(StatusTagView(
+            text: isConnected ? "Connected" : "Choose one",
+            tint: isConnected ? Palette.cleanGreen : accentColor.nsColor
+        ))
+        let sp = NSView()
+        sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        header.addArrangedSubview(sp)
+        inner.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+
+        if connectedOpenAI, let acc = openAIAccount {
+            let row = horizontalStack(spacing: 10)
+            row.addArrangedSubview(ProviderBadgeView(brand: .openAI, size: 28))
+            let info = verticalStack(spacing: 1)
+            let who = acc.email ?? "ChatGPT account"
+            let modelNote = acc.selectedModel.map { " · \($0)" } ?? ""
+            info.addArrangedSubview(label("ChatGPT (\(who))", size: 13, weight: .semibold, color: Palette.primaryText))
+            info.addArrangedSubview(label("Drawing directly from your ChatGPT plan\(modelNote).", size: 11.5, weight: .regular, color: Palette.secondaryText))
+            row.addArrangedSubview(info)
+            inner.addArrangedSubview(row)
+
+            let actions = horizontalStack(spacing: 8)
+            actions.addArrangedSubview(PillButton(title: "Switch account", style: .ghost) { [weak self] in
+                self?.choosingProvider = true
+                self?.statusMessage = nil
+                self?.render()
+            })
+            actions.addArrangedSubview(PillButton(title: "Disconnect", style: .ghost) { [weak self] in
+                OpenAIOAuth.shared.signOut()
+                self?.choosingProvider = true
+                self?.activeProvider = .auto
+                self?.onProviderChanged(.auto)
+                self?.statusMessage = "Disconnected ChatGPT."
+                self?.statusIsError = false
+                self?.render()
+            })
+            inner.addArrangedSubview(actions)
+        } else if connectedClaude {
+            let row = horizontalStack(spacing: 10)
+            row.addArrangedSubview(ProviderBadgeView(brand: .claude, size: 28))
+            let info = verticalStack(spacing: 1)
+            info.addArrangedSubview(label("Claude Code (\(claudeModel.label))", size: 13, weight: .semibold, color: Palette.primaryText))
+            info.addArrangedSubview(label("Drawing directly from your Claude Pro / Max plan.", size: 11.5, weight: .regular, color: Palette.secondaryText))
+            row.addArrangedSubview(info)
+            inner.addArrangedSubview(row)
+
+            let actions = horizontalStack(spacing: 8)
+            actions.addArrangedSubview(PillButton(title: "Switch account", style: .ghost) { [weak self] in
+                self?.choosingProvider = true
+                self?.statusMessage = nil
+                self?.render()
+            })
+            actions.addArrangedSubview(PillButton(title: "Disconnect", style: .ghost) { [weak self] in
+                self?.choosingProvider = true
+                self?.activeProvider = .auto
+                self?.onProviderChanged(.auto)
+                self?.statusMessage = "Disconnected Claude."
+                self?.statusIsError = false
+                self?.render()
+            })
+            inner.addArrangedSubview(actions)
+        } else {
+            inner.addArrangedSubview(label(
+                "Pick one account — rewrites use the Humanizer skill on your own plan. Leave blank for highlight-only mode.",
+                size: 12, weight: .regular, color: Palette.secondaryText
+            ))
+
+            let buttonsRow = horizontalStack(spacing: 10)
+            buttonsRow.distribution = .fillEqually
+            let chatGPTBtn = ProviderSignInButton(provider: .chatGPT) { [weak self] in
+                self?.startOpenAISignIn()
+            }
+            let claudeBtn = ProviderSignInButton(provider: .claude) { [weak self] in
+                self?.startClaudeConnect()
+            }
+            buttonsRow.addArrangedSubview(chatGPTBtn)
+            buttonsRow.addArrangedSubview(claudeBtn)
+            inner.addArrangedSubview(buttonsRow)
+            buttonsRow.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+        }
+
+        box.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.topAnchor.constraint(equalTo: box.topAnchor, constant: 13),
+            inner.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -13),
+            inner.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 15),
+            inner.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -15),
+        ])
+        return box
     }
 
     private func buildSandboxCard(canRewrite: Bool) -> NSView {
@@ -400,14 +444,6 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private func selectProvider(_ provider: RewriteProvider) {
-        activeProvider = provider
-        onProviderChanged(provider)
-        statusMessage = "Switched rewrite engine to \(provider.label)."
-        statusIsError = false
-        render()
-    }
-
     private func startOpenAISignIn() {
         busyMessage = "Complete Sign in with ChatGPT in your browser…"
         statusMessage = nil
@@ -419,6 +455,7 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
             self.busyMessage = nil
             switch result {
             case .success(let acc):
+                self.choosingProvider = false
                 self.activeProvider = .openAI
                 self.onProviderChanged(.openAI)
                 self.statusMessage = "Connected to ChatGPT\(acc.email.map { " (\($0))" } ?? ""). Ready to rewrite."
@@ -443,10 +480,12 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
             self.busyMessage = nil
             switch result {
             case .success(let st):
+                OpenAIOAuth.shared.signOut()
+                self.choosingProvider = false
                 self.claudeState = st
                 self.activeProvider = .claudeCode
                 self.onProviderChanged(.claudeCode)
-                self.statusMessage = "Connected to Claude Code. Ready to rewrite."
+                self.statusMessage = "Connected to Claude. Ready to rewrite."
                 self.statusIsError = false
             case .failure(let err):
                 self.statusMessage = err.localizedDescription
