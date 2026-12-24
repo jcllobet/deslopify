@@ -13,6 +13,7 @@ final class LocalBridge {
     var providerPicker: () -> RewriteProvider = { .auto }
     var modelProvider: () -> ClaudeModel = { .sonnet }
     var onExtensionStateChanged: (Bool) -> Void = { _ in }
+    var onIgnoredChanged: () -> Void = {}
 
     private let queue = DispatchQueue(label: "com.jcllobet.deslopify.bridge", qos: .userInitiated)
     private var listener: NWListener?
@@ -102,7 +103,18 @@ final class LocalBridge {
 
         switch (req.method, req.path) {
         case ("GET", "/status"):
-            sendJSON(status: 200, object: ["ok": true, "extensionActive": extensionActive], allowedOrigin: allowedOrigin, on: connection)
+            sendJSON(status: 200, object: ["ok": true, "extensionActive": extensionActive, "ignored": IgnoreList.shared.phrases], allowedOrigin: allowedOrigin, on: connection)
+
+        case ("GET", "/ignored"):
+            sendJSON(status: 200, object: ["ignored": IgnoreList.shared.phrases], allowedOrigin: allowedOrigin, on: connection)
+
+        case ("POST", "/ignore"):
+            struct IgnoreReq: Decodable { let phrase: String }
+            if let payload = try? JSONDecoder().decode(IgnoreReq.self, from: req.body) {
+                IgnoreList.shared.add(payload.phrase)
+                DispatchQueue.main.async { self.onIgnoredChanged() }
+            }
+            sendJSON(status: 200, object: ["ok": true, "ignored": IgnoreList.shared.phrases], allowedOrigin: allowedOrigin, on: connection)
 
         case ("POST", "/heartbeat"):
             struct Heartbeat: Decodable { let active: Bool }

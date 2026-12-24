@@ -100,6 +100,13 @@ final class FocusTracker {
         refresh()
     }
 
+    func invalidateCache() {
+        cachedText = ""
+        cachedRanges = []
+        geometry = nil
+        refresh()
+    }
+
     func refresh() {
         onReading(enabled && !pausedForMotion ? read() : nil)
     }
@@ -121,7 +128,8 @@ final class FocusTracker {
               let frame = element.frame else { return nil }
         if text != cachedText {
             cachedText = text
-            cachedRanges = highlighter.ranges(in: text)
+            let ns = text as NSString
+            cachedRanges = highlighter.ranges(in: text).filter { !IgnoreList.shared.contains(ns.substring(with: $0)) }
             cachedPassage = scorer.score(text)
             geometry = nil
         }

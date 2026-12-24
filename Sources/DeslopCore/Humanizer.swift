@@ -352,17 +352,16 @@ public struct Humanizer: Sendable {
 
     private func extraInstruction(scope: RewriteScope) -> String {
         """
-        You are acting as a Grammarly-style inline de-slopify assistant inside a macOS app.
-        Apply the Humanizer rules above to restructure and rewrite ONLY the text inside <draft>.
+        Apply the full Humanizer skill above to rewrite ONLY the text inside <draft> in a natural, non-AI-slop way.
 
-        Strict rules:
-        - Restructure clunky or formulaic sentences so they sound like a sharp, direct human wrote them.
-        - Cut throat-clearing openers ("In today's fast-paced world", "Here's the thing", "I hope this email finds you well"), not-X-but-Y contrasts, hype buzzwords ("game-changer", "cutting-edge", "pivotal", "seamless", "leverage", "unlock the full potential", "unwavering"), and mic-drop closers ("Let that sink in.", "Read that again.").
-        - Never replace one stock cliché with another stock cliché (for example, do not replace "I hope this email finds you well" with "I hope you're doing well" — drop the empty filler completely).
-        - Keep every real fact, name, date, number, request, and core intent intact.
-        - NEVER refuse, NEVER ask follow-up questions, NEVER add commentary outside the tags, and NEVER return the draft unchanged. Even if the draft is mostly filler or a short test sentence, distill it into the cleanest plain-English statement of its literal point.
+        How to rewrite:
+        - Follow the Humanizer guide faithfully: keep the writer's real voice, register, meaning, claims, names, dates, numbers, and requests intact.
+        - Remove ALL AI writing tells from the guide — not just the flagged phrases — including inflated significance, promotional/hype adjectives, forced rule-of-three lists, superficial -ing participle clauses, em-dash overuse, throat-clearing openers, negative-parallelism contrasts ("not just X, it's Y" / "stop X, start Y"), and dramatic one-line closers ("Let that sink in.", "Read that again.").
+        - Never swap one cliché for another (for example, drop "I hope this email finds you well" completely instead of changing it to "I hope you're doing well").
+        - Vary sentence length naturally and use direct, everyday verbs so it reads like a sharp human wrote it from scratch.
+        - NEVER refuse, NEVER ask follow-up questions, NEVER add commentary outside the tags, and NEVER return <draft> unchanged. Even for a short or cliché-heavy draft, distill it into the cleanest plain-English statement of its point.
         - Respond in this exact format and nothing else:
-          <reason>3 to 8 words naming what you improved</reason>
+          <reason>3 to 8 words naming the main AI tells removed</reason>
           <rewrite>the rewritten \(scope.rawValue) as plain text</rewrite>
         """
     }
@@ -452,13 +451,28 @@ public struct Humanizer: Sendable {
         guard process.terminationStatus == 0 else {
             let err = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             let out = String(decoding: outData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            return .failure(.failed(err.isEmpty ? (out.isEmpty ? "exit \(process.terminationStatus)" : out) : err))
+            let raw = err.isEmpty ? (out.isEmpty ? "exit \(process.terminationStatus)" : out) : err
+            return .failure(.failed(friendlyError(raw)))
         }
 
         guard let parsed = parseResponse(String(decoding: outData, as: UTF8.self)) else {
             return .failure(.emptyOutput)
         }
         return .success(parsed)
+    }
+
+    private func friendlyError(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("not logged in") || lower.contains("authentication") || lower.contains("unauthorized") || lower.contains("login") {
+            return "Claude Code is not signed in. Open Setup & Accounts from the D menu to sign in."
+        }
+        if lower.contains("rate limit") || lower.contains("quota") || lower.contains("overloaded") || lower.contains("429") {
+            return "Rate limit reached on Claude. Switch to ChatGPT or Haiku in the D menu and retry."
+        }
+        if lower.contains("offline") || lower.contains("enotfound") || lower.contains("could not resolve") || lower.contains("network") {
+            return "No internet connection — connect and retry."
+        }
+        return String(raw.prefix(180))
     }
 
     private func buildPrompt(
@@ -470,10 +484,10 @@ public struct Humanizer: Sendable {
         remainingIssues: [String]
     ) -> String {
         var parts: [String] = []
-        parts.append("Rewrite the \(scope.rawValue) inside <draft> with cleaner, more natural human structure.")
+        parts.append("Rewrite the \(scope.rawValue) inside <draft> in a natural, non-AI-slop way using the Humanizer skill.")
         let uniquePhrases = Array(Set(flaggedPhrases)).sorted()
         if !uniquePhrases.isEmpty {
-            parts.append("Flagged AI clichés to eliminate: " + uniquePhrases.map { "\"\($0)\"" }.joined(separator: ", "))
+            parts.append("Specifically flagged AI clichés to eliminate: " + uniquePhrases.map { "\"\($0)\"" }.joined(separator: ", "))
         }
         if let context = surroundingContext, context != text, !context.isEmpty {
             parts.append("Surrounding paragraph for tone and continuity only (do not include it in <rewrite>):\n<context>\n\(context)\n</context>")

@@ -59,6 +59,23 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     sendHeartbeat(msg.active).then((connected) => sendResponse({ connected }));
     return true;
   }
+  if (msg.type === "ignorePhrase") {
+    fetch(`${BRIDGE_URL}/ignore`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Deslopify": "1" },
+      body: JSON.stringify({ phrase: msg.phrase }),
+    })
+      .then(async (res) => sendResponse({ ok: res.ok }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (msg.type === "getIgnored") {
+    fetch(`${BRIDGE_URL}/ignored`, { headers: { "X-Deslopify": "1" } })
+      .then((r) => r.json())
+      .then((data) => sendResponse({ ignored: data.ignored || [] }))
+      .catch(() => sendResponse({ ignored: [] }));
+    return true;
+  }
   if (msg.type === "rewrite") {
     fetch(`${BRIDGE_URL}/rewrite`, {
       method: "POST",

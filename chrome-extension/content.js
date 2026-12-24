@@ -22,6 +22,21 @@
   let detector = null;
   let enabled = true;
   let colorKey = "orange";
+  let ignoredSet = new Set();
+
+  function normPhrase(p) {
+    return p.replaceAll("’", "'").trim().replace(/\s+/g, " ").toLowerCase();
+  }
+
+  async function addIgnoredPhrase(phrase) {
+    const key = normPhrase(phrase);
+    if (!key) return;
+    ignoredSet.add(key);
+    await chrome.storage.local.set({ ignoredPhrases: Array.from(ignoredSet) });
+    chrome.runtime.sendMessage({ type: "ignorePhrase", phrase: key }).catch(() => {});
+    hideCard();
+    scanPage();
+  }
 
   // Active highlights metadata for instant O(1)-ish hover lookup.
   let readOnlyEntries = [];   // { range, phrase, category, certainty }
@@ -420,7 +435,7 @@
     const nextPassages = [];
 
     for (const block of blocks) {
-      const ms = detector.matches(block.text);
+      const ms = detector.matches(block.text).filter((m) => !ignoredSet.has(normPhrase(block.text.slice(m.start, m.end))));
       const pScore = detector.scorePassage(block.text);
       const passageStrong = pScore.kind === "scored" && pScore.strongSignal;
       let firstPhrase = null;
@@ -705,9 +720,10 @@
         </div>
       `;
     }
+    const ignoreBtnHTML = category !== "AI-style passage" ? `<button class="btn ghost" data-act="ignore">Ignore</button>` : "";
     const actionsHTML = expanded
-      ? `<button class="btn primary" data-act="x">See similar X posts</button>`
-      : `<button class="btn primary" data-act="why">Why is this slop?</button><button class="btn ghost" data-act="x">See similar X posts</button>`;
+      ? `<button class="btn primary" data-act="x">See similar X posts</button>${ignoreBtnHTML}`
+      : `<button class="btn primary" data-act="why">Why is this slop?</button><button class="btn ghost" data-act="x">See similar X posts</button>${ignoreBtnHTML}`;
 
     cardEl.innerHTML = `
       <div class="hdr">
@@ -731,6 +747,8 @@
       window.open(`https://x.com/search?q=${encodeURIComponent(`"${xQuery}"`)}&f=live`, "_blank", "noopener");
       hideCard();
     };
+    const igBtn = cardEl.querySelector('[data-act="ignore"]');
+    if (igBtn) igBtn.onclick = () => addIgnoredPhrase(phrase);
     positionCard(anchorRect, expanded);
   }
 
@@ -791,9 +809,10 @@
     const body = phrase
       ? `<div class="chip">${escapeHTML(phrase)}</div>`
       : `<div class="reason">AI-style passage detected in this field.</div>`;
+    const ignoreEditHTML = phrase ? `<button class="btn ghost" data-act="ignore">Ignore</button>` : "";
     const buttons = phrase && !sameScope
-      ? `<button class="btn primary" data-act="sentence">De-slopify sentence</button><button class="btn ghost" data-act="paragraph">Entire paragraph</button>`
-      : `<button class="btn primary" data-act="paragraph">${sameScope ? "De-slopify sentence" : "De-slopify paragraph"}</button>`;
+      ? `<button class="btn primary" data-act="sentence">De-slopify sentence</button><button class="btn ghost" data-act="paragraph">Entire paragraph</button>${ignoreEditHTML}`
+      : `<button class="btn primary" data-act="paragraph">${sameScope ? "De-slopify sentence" : "De-slopify paragraph"}</button>${ignoreEditHTML}`;
 
     cardEl.innerHTML = `
       <div class="hdr">
@@ -809,6 +828,8 @@
     if (sBtn) sBtn.onclick = () => runRewrite({ el, text, start, end, scope: "sentence", anchorRect });
     const pBtn = cardEl.querySelector('[data-act="paragraph"]');
     if (pBtn) pBtn.onclick = () => runRewrite({ el, text, start, end, scope: "paragraph", anchorRect });
+    const igBtn = cardEl.querySelector('[data-act="ignore"]');
+    if (igBtn && phrase) igBtn.onclick = () => addIgnoredPhrase(phrase);
     positionCard(anchorRect, false);
   }
 
@@ -1022,9 +1043,10 @@
   }
 
   async function boot() {
-    const stored = await chrome.storage.local.get({ enabled: true, color: "orange" });
+    const stored = await chrome.storage.local.get({ enabled: true, color: "orange", ignoredPhrases: [] });
     enabled = stored.enabled !== false;
     colorKey = stored.color || "orange";
+    ignoredSet = new Set((stored.ignoredPhrases || []).map(normPhrase));
     applyColorTheme();
 
     const url = chrome.runtime.getURL("data/slop-data.json");
@@ -1033,6 +1055,12 @@
     detector = DeslopDetector.createDetector(data);
 
     chrome.runtime.sendMessage({ type: "heartbeat", active: enabled }).catch(() => {});
+    chrome.runtime.sendMessage({ type: "getIgnored" }, (resp) => {
+      if (resp?.ignored?.length) {
+        for (const p of resp.ignored) ignoredSet.add(normPhrase(p));
+        if (enabled) scanPage();
+      }
+    });
 
     if (enabled) scanPage();
 
@@ -1083,6 +1111,10 @@
         enabled = changes.enabled.newValue !== false;
         if (enabled) scanPage();
         else clearHighlights();
+      }
+      if (changes.ignoredPhrases) {
+        ignoredSet = new Set((changes.ignoredPhrases.newValue || []).map(normPhrase));
+        if (enabled) scanPage();
       }
     });
 

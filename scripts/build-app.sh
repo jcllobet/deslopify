@@ -31,7 +31,22 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
-identity=${DESLOPIFY_SIGN_IDENTITY:-$(security find-identity -p codesigning -v | awk -F'"' '/Apple Development/ {print $2; exit}')}
-codesign --force --deep --options runtime --sign "${identity:--}" "$app"
+if [[ "${DESLOPIFY_RELEASE:-0}" == "1" ]]; then
+  identity=${DESLOPIFY_SIGN_IDENTITY:-$(security find-identity -p codesigning -v | awk -F'"' '/Developer ID Application/ {print $2; exit}')}
+else
+  identity=${DESLOPIFY_SIGN_IDENTITY:-$(security find-identity -p codesigning -v | awk -F'"' '/Apple Development/ {print $2; exit}')}
+fi
+codesign --force --deep --options runtime --timestamp --sign "${identity:--}" "$app"
 codesign --verify --strict "$app"
 echo "Built $app (signed with ${identity:-ad-hoc})"
+
+if [[ "${DESLOPIFY_RELEASE:-0}" == "1" ]]; then
+  dmg=dist/Deslopify.dmg
+  rm -f "$dmg"
+  stage=$(mktemp -d)
+  cp -R "$app" "$stage/"
+  ln -s /Applications "$stage/Applications"
+  hdiutil create -volname "Deslopify" -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
+  rm -rf "$stage"
+  echo "Packaged $dmg"
+fi

@@ -138,6 +138,13 @@ final class WindowScanner {
         }
     }
 
+    func invalidateCache() {
+        cacheLock.lock()
+        matchCache.removeAll(keepingCapacity: true)
+        cacheLock.unlock()
+        scheduleScan(delay: 0.04)
+    }
+
     /// Immediately clears stale highlights and waits `settleDelay` after the last motion event before re-scanning.
     func notifyMotion(settleDelay: TimeInterval = 0.18) {
         let wasMoving = isInMotion
@@ -627,7 +634,8 @@ final class WindowScanner {
             return hit
         }
         cacheLock.unlock()
-        let matches = highlighter.matches(in: text)
+        let ns = text as NSString
+        let matches = highlighter.matches(in: text).filter { !IgnoreList.shared.contains(ns.substring(with: $0.range)) }
         cacheLock.lock()
         if matchCache.count >= Self.maxCacheEntries { matchCache.removeAll(keepingCapacity: true) }
         matchCache[text] = matches

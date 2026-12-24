@@ -156,6 +156,7 @@ final class SuggestionCard: NSObject {
     var provider: RewriteProvider = .auto
     var model: ClaudeModel = .sonnet
     var onApplied: () -> Void = {}
+    var onIgnored: () -> Void = {}
 
     private let panel = FloatingPanel(interactive: true)
     private let surface = CardSurfaceView()
@@ -231,6 +232,35 @@ final class SuggestionCard: NSObject {
     private func rebuildIfVisible() {
         guard isVisible else { return }
         render()
+    }
+
+    /// Starts a direct rewrite on arbitrary selected text (triggered by the ⌘⇧D global hotkey).
+    func showSelectionRewrite(element: AXUIElement?, text: String, selectionRange: NSRange?, anchor: CGRect) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let ns = trimmed as NSString
+        let phrases = Highlighter.standard.ranges(in: trimmed).map { ns.substring(with: $0) }
+        let fullText = element?.string(kAXValueAttribute) ?? trimmed
+        let range = selectionRange ?? (fullText as NSString).range(of: trimmed)
+        let reading = Reading(
+            element: element ?? AXUIElement.systemWide,
+            text: fullText,
+            isEditable: element?.isEditable ?? false,
+            frame: anchor,
+            marks: [],
+            phraseCount: phrases.count,
+            passage: .tooShort(words: 0)
+        )
+        let scope: RewriteScope = trimmed.contains("\n") || trimmed.split(whereSeparator: \.isWhitespace).count > 24 ? .paragraph : .sentence
+        let target = RewriteTarget(
+            reading: reading,
+            scope: scope,
+            range: range.location == NSNotFound ? NSRange(location: 0, length: (fullText as NSString).length) : range,
+            original: trimmed,
+            context: nil,
+            phrases: phrases
+        )
+        runRewrite(target: target, anchor: anchor)
     }
 
     private func startRewrite(scope: RewriteScope) {
@@ -456,6 +486,13 @@ final class SuggestionCard: NSObject {
             buttons.addArrangedSubview(PillButton(title: "See similar X posts", style: .ghost) { [weak self] in
                 self?.openXSearch(query: xQuery)
             })
+            if info.category != "AI-style passage" {
+                buttons.addArrangedSubview(PillButton(title: "Ignore", style: .ghost) { [weak self] in
+                    IgnoreList.shared.add(info.phrase)
+                    self?.hide()
+                    self?.onIgnored()
+                })
+            }
             stack.addArrangedSubview(buttons)
         }
         return stack
@@ -569,6 +606,13 @@ final class SuggestionCard: NSObject {
                 let label = sentenceRange == paragraphRange ? "De-slopify sentence" : "De-slopify paragraph"
                 buttons.addArrangedSubview(PillButton(title: label, style: .primary(accentColor)) { [weak self] in
                     self?.startRewrite(scope: .paragraph)
+                })
+            }
+            if let mark {
+                buttons.addArrangedSubview(PillButton(title: "Ignore", style: .ghost) { [weak self] in
+                    IgnoreList.shared.add(mark.phrase)
+                    self?.hide()
+                    self?.onIgnored()
                 })
             }
             stack.addArrangedSubview(buttons)

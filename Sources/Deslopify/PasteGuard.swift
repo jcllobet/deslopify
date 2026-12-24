@@ -235,14 +235,47 @@ final class PasteGuard {
                 contextLabel: context
             )
         }
-        if Self.browserBundles.contains(bundle), title.localizedCaseInsensitiveContains("slack") {
-            let context = parseSlackContext(title)
+        if bundle == "com.apple.mail" {
+            let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let context = cleaned.isEmpty || cleaned == "Mail" ? nil : cleaned
             return Target(
-                appKey: "slack.web",
-                appLabel: "Slack",
-                contextKey: context.map { "slack.web::\($0.lowercased())" },
+                appKey: bundle,
+                appLabel: "Mail",
+                contextKey: context.map { "\(bundle)::\($0.lowercased())" },
                 contextLabel: context
             )
+        }
+        if bundle == "net.whatsapp.WhatsApp" || bundle == "desktop.WhatsApp" {
+            return Target(appKey: "whatsapp", appLabel: "WhatsApp", contextKey: nil, contextLabel: nil)
+        }
+        if bundle == "ru.keepcoder.Telegram" {
+            return Target(appKey: bundle, appLabel: "Telegram", contextKey: nil, contextLabel: nil)
+        }
+        if bundle == "com.hnc.Discord" {
+            let context = title.components(separatedBy: " - ").first?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return Target(
+                appKey: bundle,
+                appLabel: "Discord",
+                contextKey: context.flatMap { $0.isEmpty || $0 == "Discord" ? nil : "\(bundle)::\($0.lowercased())" },
+                contextLabel: context == "Discord" ? nil : context
+            )
+        }
+        if Self.browserBundles.contains(bundle) {
+            if title.localizedCaseInsensitiveContains("slack") {
+                let context = parseSlackContext(title)
+                return Target(
+                    appKey: "slack.web",
+                    appLabel: "Slack",
+                    contextKey: context.map { "slack.web::\($0.lowercased())" },
+                    contextLabel: context
+                )
+            }
+            if title.localizedCaseInsensitiveContains("gmail") {
+                return Target(appKey: "gmail.web", appLabel: "Gmail", contextKey: nil, contextLabel: nil)
+            }
+            if title.localizedCaseInsensitiveContains("linkedin") {
+                return Target(appKey: "linkedin.web", appLabel: "LinkedIn", contextKey: nil, contextLabel: nil)
+            }
         }
         return nil
     }

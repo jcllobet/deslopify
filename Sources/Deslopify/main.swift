@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let pasteGuard = PasteGuard()
     private let bridge = LocalBridge()
     private let onboarding = OnboardingWindow()
+    private let hotkey = GlobalHotkey()
     private var overlay: Overlay?
     private var status: NSStatusItem!
     private var latest: Reading?
@@ -92,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         onboarding.accentColor = highlightColor
         onboarding.activeProvider = rewriteProvider
         onboarding.claudeModel = rewriteModel
+        onboarding.chromeExtensionConnected = { [weak self] in self?.chromeExtensionActive ?? false }
         onboarding.onProviderChanged = { [weak self] provider in
             self?.rewriteProvider = provider
         }
@@ -124,6 +126,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlay.provider = rewriteProvider
         overlay.model = rewriteModel
         overlay.onApplied = { [weak self] in self?.tracker.refresh() }
+        overlay.onIgnored = { [weak self] in
+            self?.tracker.invalidateCache()
+            self?.scanner.invalidateCache()
+        }
         self.overlay = overlay
         tracker.onReading = { [weak self] reading in
             guard let self else { return }
@@ -154,16 +160,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pasteGuard.onApplied = { [weak self] in self?.tracker.refresh() }
         bridge.providerPicker = { [weak self] in self?.rewriteProvider ?? .auto }
         bridge.modelProvider = { [weak self] in self?.rewriteModel ?? .sonnet }
+        bridge.onIgnoredChanged = { [weak self] in
+            self?.tracker.invalidateCache()
+            self?.scanner.invalidateCache()
+        }
         bridge.onExtensionStateChanged = { [weak self] active in
             guard let self else { return }
             self.chromeExtensionActive = active
             self.tracker.skipChromium = active
             self.scanner.skipChromium = active
         }
+        hotkey.onTrigger = { [weak self] in self?.triggerSelectionRewrite() }
+        hotkey.register()
         bridge.start()
         tracker.start()
         scanner.start()
         pasteGuard.start()
+    }
+
+    private func triggerSelectionRewrite() {
+        let mouse = NSEvent.mouseLocation
+        let defaultAnchor = CGRect(x: mouse.x, y: mouse.y, width: 1, height: 1)
+
+        if let element = AXUIElement.systemWide.element(kAXFocusedUIElementAttribute),
+           let selected = element.string(kAXSelectedTextAttribute),
+           !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let selRange = unpack(element.value(kAXSelectedTextRangeAttribute), CFRange.self, .cfRange)
+                .map { NSRange(location: $0.location, length: $0.length) }
+            let anchor = selRange.flatMap { element.bounds(for: $0) }.map(ScreenSpace.appKit)
+                ?? element.frame.map(ScreenSpace.appKit)
+                ?? defaultAnchor
+            overlay?.rewriteSelection(element: element, text: selected, range: selRange, anchor: anchor)
+            return
+        }
+
+        // Fallback for apps that don't expose AXSelectedText: read current clipboard if substantial.
+        if let clip = NSPasteboard.general.string(forType: .string),
+           !clip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            overlay?.rewriteSelection(element: nil, text: clip, range: nil, anchor: defaultAnchor)
+        }
     }
 
     private func log(_ reading: Reading?) {
@@ -200,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let readOnly = menu.addItem(withTitle: "Scan reading view (X, Slack, web)", action: #selector(toggleReadingView), keyEquivalent: "")
         readOnly.target = self
         readOnly.state = scanReadingView ? .on : .off
-        let paste = menu.addItem(withTitle: "Warn on raw AI paste (Slack, Messages)", action: #selector(togglePasteGuard), keyEquivalent: "")
+        let paste = menu.addItem(withTitle: "Warn on raw AI paste (Slack, Mail, Messages…)", action: #selector(togglePasteGuard), keyEquivalent: "")
         paste.target = self
         paste.state = warnRawAIPaste ? .on : .off
         menu.addItem(.separator())
@@ -269,6 +304,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mutedItem.submenu = mutedMenu
         }
 
+        let ignored = IgnoreList.shared.phrases
+        if !ignored.isEmpty {
+            let igItem = menu.addItem(withTitle: "Ignored phrases (\(ignored.count))", action: nil, keyEquivalent: "")
+            let igMenu = NSMenu()
+            for phrase in ignored.prefix(20) {
+                let item = igMenu.addItem(withTitle: "Remove “\(phrase)”", action: #selector(unignorePhrase(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = phrase
+            }
+            igMenu.addItem(.separator())
+            igMenu.addItem(withTitle: "Clear all ignored phrases", action: #selector(clearIgnoredPhrases), keyEquivalent: "").target = self
+            igItem.submenu = igMenu
+        }
+
+        let hotkeyItem = menu.addItem(withTitle: "De-slopify selection (⌘⇧D)", action: #selector(triggerHotkeyFromMenu), keyEquivalent: "")
+        hotkeyItem.target = self
+
         menu.addItem(.separator())
         menu.addItem(withTitle: "Setup & Accounts…", action: #selector(openSetup), keyEquivalent: "").target = self
         let login = menu.addItem(withTitle: "Open at login", action: #selector(toggleLogin), keyEquivalent: "")
@@ -308,6 +360,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func resetPasteMutes() {
         pasteGuard.resetAllMutes()
+    }
+
+    @objc private func unignorePhrase(_ sender: NSMenuItem) {
+        guard let phrase = sender.representedObject as? String else { return }
+        IgnoreList.shared.remove(phrase)
+        tracker.invalidateCache()
+        scanner.invalidateCache()
+    }
+
+    @objc private func clearIgnoredPhrases() {
+        IgnoreList.shared.clearAll()
+        tracker.invalidateCache()
+        scanner.invalidateCache()
+    }
+
+    @objc private func triggerHotkeyFromMenu() {
+        triggerSelectionRewrite()
     }
 
     @objc private func selectColor(_ sender: NSMenuItem) {

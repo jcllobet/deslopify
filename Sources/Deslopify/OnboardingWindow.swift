@@ -12,6 +12,7 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
     var accentColor: HighlightColor = .orange
     var activeProvider: RewriteProvider = .auto
     var claudeModel: ClaudeModel = .sonnet
+    var chromeExtensionConnected: () -> Bool = { false }
     var onProviderChanged: (RewriteProvider) -> Void = { _ in }
     var onFinished: () -> Void = {}
 
@@ -19,9 +20,13 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
     private let root = NSView()
     private var axTimer: Timer?
     private var claudeState = ClaudeStatus(installed: false, loggedIn: false, path: nil)
+    private var sandboxText = "Hi Sarah, I hope this email finds you well. In today's fast-paced world, it's not just a feature, it's a game-changer for our team. Let that sink in."
+    private var sandboxView: NSTextView?
     private var busyMessage: String?
     private var statusMessage: String?
     private var statusIsError = false
+
+    private static let defaultSandbox = "Hi Sarah, I hope this email finds you well. In today's fast-paced world, it's not just a feature, it's a game-changer for our team. Let that sink in."
 
     func show() {
         if window == nil {
@@ -49,9 +54,16 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
         axTimer?.invalidate()
         axTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self, self.window?.isVisible == true else { return }
-            self.render()
+            let curAX = AXIsProcessTrusted()
+            let curChrome = self.chromeExtensionConnected()
+            if curAX != self.lastRenderedAX || curChrome != self.lastRenderedChrome {
+                self.render()
+            }
         }
     }
+
+    private var lastRenderedAX = false
+    private var lastRenderedChrome = false
 
     func windowWillClose(_ notification: Notification) {
         axTimer?.invalidate()
@@ -71,7 +83,10 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
     }
 
     private func render() {
+        if let current = sandboxView?.string, !current.isEmpty { sandboxText = current }
         root.subviews.forEach { $0.removeFromSuperview() }
+        lastRenderedAX = AXIsProcessTrusted()
+        lastRenderedChrome = chromeExtensionConnected()
 
         let bg = NSView()
         bg.translatesAutoresizingMaskIntoConstraints = false
@@ -195,6 +210,34 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
         stack.addArrangedSubview(claudeCard)
         claudeCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
+        // Step 3: Chrome Extension
+        let chromeConnected = lastRenderedChrome
+        let chromeCard = sectionCard(
+            title: "3. Chrome extension (120fps reading)",
+            badge: chromeConnected ? "Connected" : "Optional",
+            badgeColor: chromeConnected ? Palette.cleanGreen : Palette.secondaryText,
+            subtitle: chromeConnected
+                ? "Connected — Chrome uses native 120fps highlights and auto-pauses the Mac overlay in Chrome."
+                : "Load chrome-extension/ unpacked in chrome://extensions for lag-free scrolling on X, LinkedIn, and Gmail.",
+            buttons: chromeConnected ? [] : [
+                PillButton(title: "Reveal extension folder", style: .ghost) { [weak self] in
+                    self?.revealChromeExtension()
+                },
+                PillButton(title: "Open Chrome", style: .ghost) {
+                    if let url = URL(string: "chrome://extensions") {
+                        NSWorkspace.shared.open(url)
+                    }
+                },
+            ]
+        )
+        stack.addArrangedSubview(chromeCard)
+        chromeCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        // Step 4: Try-It Sandbox
+        let sandboxCard = buildSandboxCard(canRewrite: openAIAccount != nil || claudeState.loggedIn)
+        stack.addArrangedSubview(sandboxCard)
+        sandboxCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
         // Busy / status feedback line
         if let busy = busyMessage {
             let row = horizontalStack(spacing: 8)
@@ -211,11 +254,7 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
 
         // Footer row
         let footer = horizontalStack(spacing: 10)
-        if openAIAccount != nil || claudeState.loggedIn {
-            footer.addArrangedSubview(PillButton(title: "Test rewrite", style: .ghost) { [weak self] in
-                self?.runTestRewrite()
-            })
-        }
+        footer.addArrangedSubview(label("Shortcut: ⌘⇧D de-slopifies selected text in any app", size: 11.5, weight: .regular, color: Palette.secondaryText))
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         footer.addArrangedSubview(spacer)
@@ -226,12 +265,138 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
         footer.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         bg.layoutSubtreeIfNeeded()
-        let desiredHeight = max(500, stack.fittingSize.height + 64)
+        let desiredHeight = min(820, max(640, stack.fittingSize.height + 56))
         if let win = window, abs(win.frame.height - desiredHeight) > 8 {
             var f = win.frame
             f.origin.y -= (desiredHeight - f.height)
             f.size.height = desiredHeight
             win.setFrame(f, display: true, animate: true)
+        }
+    }
+
+    private func buildSandboxCard(canRewrite: Bool) -> NSView {
+        let slopCount = Highlighter.standard.ranges(in: sandboxText).count
+        let badge = slopCount == 0 ? "Clean" : "\(slopCount) slop cue\(slopCount == 1 ? "" : "s")"
+        let badgeColor = slopCount == 0 ? Palette.cleanGreen : accentColor.nsColor
+
+        let box = CardSurfaceView()
+        box.translatesAutoresizingMaskIntoConstraints = false
+        let inner = verticalStack(spacing: 8)
+        inner.translatesAutoresizingMaskIntoConstraints = false
+
+        let row = horizontalStack(spacing: 8)
+        row.addArrangedSubview(label("4. Try De-slopify right here", size: 13.5, weight: .semibold, color: Palette.primaryText))
+        row.addArrangedSubview(StatusTagView(text: badge, tint: badgeColor))
+        let sp = NSView()
+        sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.addArrangedSubview(sp)
+        inner.addArrangedSubview(row)
+        row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+
+        let container = SuggestionBoxView(barColor: badgeColor)
+        container.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 3),
+            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: container.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+        let tv = NSTextView(frame: CGRect(x: 0, y: 0, width: 420, height: 72))
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.drawsBackground = false
+        tv.font = .systemFont(ofSize: 12.5)
+        tv.textColor = Palette.primaryText
+        tv.textContainerInset = NSSize(width: 8, height: 8)
+        tv.string = sandboxText
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        scroll.documentView = tv
+        sandboxView = tv
+
+        inner.addArrangedSubview(container)
+        container.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+
+        let btns = horizontalStack(spacing: 8)
+        if canRewrite {
+            btns.addArrangedSubview(PillButton(title: "De-slopify now", style: .primary(accentColor)) { [weak self] in
+                self?.runSandboxRewrite()
+            })
+        } else {
+            btns.addArrangedSubview(label("Connect ChatGPT or Claude above to test live rewrites.", size: 11.5, weight: .regular, color: Palette.secondaryText))
+        }
+        if sandboxText != Self.defaultSandbox {
+            btns.addArrangedSubview(PillButton(title: "Reset sample", style: .ghost) { [weak self] in
+                self?.sandboxText = Self.defaultSandbox
+                self?.sandboxView?.string = Self.defaultSandbox
+                self?.statusMessage = nil
+                self?.render()
+            })
+        }
+        inner.addArrangedSubview(btns)
+
+        box.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.topAnchor.constraint(equalTo: box.topAnchor, constant: 13),
+            inner.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -13),
+            inner.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 15),
+            inner.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -15),
+        ])
+        return box
+    }
+
+    private func revealChromeExtension() {
+        let fm = FileManager.default
+        let candidates = [
+            Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("chrome-extension"),
+            fm.homeDirectoryForCurrentUser.appendingPathComponent("Code/deslopify/chrome-extension"),
+        ]
+        if let found = candidates.first(where: { fm.fileExists(atPath: $0.path) }) {
+            NSWorkspace.shared.activateFileViewerSelecting([found])
+        } else {
+            statusMessage = "Locate the chrome-extension folder from your Deslopify download."
+            statusIsError = false
+            render()
+        }
+    }
+
+    private func runSandboxRewrite() {
+        let current = (sandboxView?.string ?? sandboxText).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !current.isEmpty else { return }
+        sandboxText = current
+        busyMessage = "De-slopifying with Humanizer…"
+        statusMessage = nil
+        render()
+        let ns = current as NSString
+        let phrases = Highlighter.standard.ranges(in: current).map { ns.substring(with: $0) }
+        Humanizer.standard.rewrite(
+            text: current,
+            scope: .paragraph,
+            flaggedPhrases: phrases,
+            provider: activeProvider,
+            model: claudeModel,
+            deliverOn: .main
+        ) { [weak self] result in
+            guard let self else { return }
+            self.busyMessage = nil
+            switch result {
+            case .success(let suggestion):
+                self.sandboxText = suggestion.text
+                self.sandboxView?.string = suggestion.text
+                self.statusMessage = suggestion.reason.map { "✓ \($0)" } ?? "✓ Rewritten cleanly."
+                self.statusIsError = false
+            case .failure(let err):
+                self.statusMessage = err.localizedDescription
+                self.statusIsError = true
+            }
+            self.render()
         }
     }
 
@@ -282,32 +447,6 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
                 self.activeProvider = .claudeCode
                 self.onProviderChanged(.claudeCode)
                 self.statusMessage = "Connected to Claude Code. Ready to rewrite."
-                self.statusIsError = false
-            case .failure(let err):
-                self.statusMessage = err.localizedDescription
-                self.statusIsError = true
-            }
-            self.render()
-        }
-    }
-
-    private func runTestRewrite() {
-        busyMessage = "Testing live rewrite…"
-        statusMessage = nil
-        render()
-        Humanizer.standard.rewrite(
-            text: "In today's fast-paced world, let's delve into the intricacies of the roadmap. Let that sink in.",
-            scope: .paragraph,
-            flaggedPhrases: ["In today's fast-paced world", "delve into the intricacies", "Let that sink in"],
-            provider: activeProvider,
-            model: claudeModel,
-            deliverOn: .main
-        ) { [weak self] result in
-            guard let self else { return }
-            self.busyMessage = nil
-            switch result {
-            case .success(let suggestion):
-                self.statusMessage = "✓ Rewrite OK: “\(suggestion.text)”"
                 self.statusIsError = false
             case .failure(let err):
                 self.statusMessage = err.localizedDescription

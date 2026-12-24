@@ -27,7 +27,17 @@ final class Overlay {
         didSet { card.onApplied = onApplied }
     }
 
+    var onIgnored: () -> Void = {} {
+        didSet { card.onIgnored = onIgnored }
+    }
+
     var isCardVisible: Bool { card.isVisible }
+
+    func rewriteSelection(element: AXUIElement?, text: String, range: NSRange?, anchor: CGRect) {
+        hideTimer?.invalidate()
+        hideTimer = nil
+        card.showSelectionRewrite(element: element, text: text, selectionRange: range, anchor: anchor)
+    }
 
     func setMotionHidden(_ hidden: Bool) {
         guard hidden else { return }
