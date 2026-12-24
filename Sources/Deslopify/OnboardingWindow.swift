@@ -338,9 +338,10 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
         row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
 
         let container = SuggestionBoxView(barColor: badgeColor)
-        container.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        container.heightAnchor.constraint(equalToConstant: 86).isActive = true
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(scroll)
@@ -350,18 +351,21 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
             scroll.topAnchor.constraint(equalTo: container.topAnchor),
             scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
-        let tv = NSTextView(frame: CGRect(x: 0, y: 0, width: 420, height: 72))
+        let tv = NSTextView(frame: CGRect(x: 0, y: 0, width: 420, height: 86))
         tv.isEditable = true
         tv.isSelectable = true
         tv.drawsBackground = false
         tv.font = .systemFont(ofSize: 12.5)
         tv.textColor = Palette.primaryText
-        tv.textContainerInset = NSSize(width: 8, height: 8)
-        tv.string = sandboxText
+        tv.textContainerInset = NSSize(width: 10, height: 8)
+        tv.minSize = NSSize(width: 0, height: 86)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
+        tv.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
         tv.textContainer?.widthTracksTextView = true
+        tv.string = sandboxText
         scroll.documentView = tv
         sandboxView = tv
 
