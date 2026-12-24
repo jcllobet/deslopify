@@ -337,10 +337,20 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
         inner.addArrangedSubview(row)
         row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
 
+        let contentWidth: CGFloat = 435
+        let font = NSFont.systemFont(ofSize: 13)
+        let measured = (sandboxText as NSString).boundingRect(
+            with: CGSize(width: contentWidth - 28, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        ).height
+        let boxHeight = min(180, max(78, ceil(measured) + 24))
+
         let container = SuggestionBoxView(barColor: badgeColor)
-        container.heightAnchor.constraint(equalToConstant: 86).isActive = true
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
+        container.heightAnchor.constraint(equalToConstant: boxHeight).isActive = true
+
+        let scroll = NSTextView.scrollableTextView()
+        scroll.hasVerticalScroller = measured + 24 > 180
         scroll.hasHorizontalScroller = false
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -351,22 +361,28 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
             scroll.topAnchor.constraint(equalTo: container.topAnchor),
             scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
-        let tv = NSTextView(frame: CGRect(x: 0, y: 0, width: 420, height: 86))
+
+        let tv = scroll.documentView as! NSTextView
         tv.isEditable = true
         tv.isSelectable = true
         tv.drawsBackground = false
-        tv.font = .systemFont(ofSize: 12.5)
+        tv.font = font
         tv.textColor = Palette.primaryText
-        tv.textContainerInset = NSSize(width: 10, height: 8)
-        tv.minSize = NSSize(width: 0, height: 86)
-        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainerInset = NSSize(width: 10, height: 10)
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
-        tv.autoresizingMask = [.width]
-        tv.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
+        tv.minSize = NSSize(width: 0, height: boxHeight)
+        tv.maxSize = NSSize(width: contentWidth, height: CGFloat.greatestFiniteMagnitude)
         tv.textContainer?.widthTracksTextView = true
+        tv.textContainer?.containerSize = NSSize(width: contentWidth - 20, height: CGFloat.greatestFiniteMagnitude)
+        tv.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            tv.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            tv.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            tv.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            tv.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+        ])
         tv.string = sandboxText
-        scroll.documentView = tv
         sandboxView = tv
 
         inner.addArrangedSubview(container)
