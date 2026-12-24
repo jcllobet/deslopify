@@ -152,6 +152,8 @@ echo "Let that sink in. We delve into the intricacies of innovation." | .build/r
 ## Credits & License
 
 - Deslopify is licensed under the [MIT License](LICENSE).
+- Privacy details: [PRIVACY.md](PRIVACY.md).
+- Want to add a new AI cliché or contribute? See [CONTRIBUTING.md](CONTRIBUTING.md) or [suggest a phrase](../../issues/new?template=slop-phrase.yml).
 - Phrase rules and passage scorer are adapted from [Slop Sans](https://github.com/context-dot-dev/slopsans) by Context.dev and distilled from [DualDet-v3-9B](https://huggingface.co/ecogpt/dualdet-v3-9b) by [EcoGPT](https://ecogpt.com) ([EcoGPT-LICENSE.txt](EcoGPT-LICENSE.txt)).
 - Rewrite skill is from [blader/humanizer](https://github.com/blader/humanizer) by Siqi Chen ([MIT](Humanizer-LICENSE.txt)).
 - See [NOTICE.md](NOTICE.md). A flag is a style cue, never proof of authorship.

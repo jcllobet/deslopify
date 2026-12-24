@@ -1,0 +1,24 @@
+name: Suggest an AI slop phrase
+description: Submit an overused AI cliché or pattern you spotted in the wild.
+title: "[Phrase]: "
+labels: ["phrase-suggestion"]
+body:
+  - type: input
+    id: phrase
+    attributes:
+      label: Phrase or pattern
+      placeholder: e.g. "delve into the intricacies" or "it's not just X, it's Y"
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Real-world example
+      description: Paste a sentence where you spotted it (X, LinkedIn, Slack, blog post).
+    validations:
+      required: true
+  - type: textarea
+    id: false_positive
+    attributes:
+      label: Potential false positives (optional)
+      description: Any normal human sentences that shouldn't be flagged?

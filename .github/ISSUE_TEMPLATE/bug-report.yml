@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a rendering, Accessibility, Chrome extension, or rewrite issue.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where did it happen?
+      options:
+        - macOS app (writing / editable field)
+        - macOS app (reading view)
+        - Chrome extension
+        - Raw AI Paste Guard
+        - Sign in with ChatGPT / Claude
+        - CLI (deslop)
+    validations:
+      required: true
+  - type: input
+    id: app_name
+    attributes:
+      label: Target app or website
+      placeholder: e.g. Slack desktop, Chrome on x.com, Apple Mail, Notes
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened vs. what you expected?
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: e.g. macOS 15.3 / macOS 26.6
