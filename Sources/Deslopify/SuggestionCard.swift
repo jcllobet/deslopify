@@ -437,7 +437,7 @@ final class SuggestionCard: NSObject {
             box.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
             let buttons = horizontalStack(spacing: 8)
-            buttons.addArrangedSubview(PillButton(title: "See “\(xQuery)” on X", style: .primary(accentColor)) { [weak self] in
+            buttons.addArrangedSubview(PillButton(title: "See similar X posts", style: .primary(accentColor)) { [weak self] in
                 self?.openXSearch(query: xQuery)
             })
             stack.addArrangedSubview(buttons)
@@ -451,7 +451,7 @@ final class SuggestionCard: NSObject {
                 )
                 self?.showReadOnly(expanded, anchor: anchor)
             })
-            buttons.addArrangedSubview(PillButton(title: "See on X", style: .ghost) { [weak self] in
+            buttons.addArrangedSubview(PillButton(title: "See similar X posts", style: .ghost) { [weak self] in
                 self?.openXSearch(query: xQuery)
             })
             stack.addArrangedSubview(buttons)

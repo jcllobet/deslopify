@@ -706,8 +706,8 @@
       `;
     }
     const actionsHTML = expanded
-      ? `<button class="btn primary" data-act="x">See “${escapeHTML(xQuery)}” on X</button>`
-      : `<button class="btn primary" data-act="why">Why is this slop?</button><button class="btn ghost" data-act="x">See on X</button>`;
+      ? `<button class="btn primary" data-act="x">See similar X posts</button>`
+      : `<button class="btn primary" data-act="why">Why is this slop?</button><button class="btn ghost" data-act="x">See similar X posts</button>`;
 
     cardEl.innerHTML = `
       <div class="hdr">
